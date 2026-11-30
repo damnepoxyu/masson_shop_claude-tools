@@ -35,11 +35,18 @@ if [ "${1:-}" = "--do-install" ]; then
   exit 0
 fi
 
+# The window runs as its own process; this launcher exits right away so macOS never sees
+# a "not responding" app. Only one window at a time: an older one is closed first.
+open_window() {
+  pkill -f "osascript -l JavaScript .*Claude Backup.app/Contents/Resources/panel.js" 2>/dev/null
+  nohup /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" "$@" >>"$LOG" 2>&1 </dev/null &
+  log "window started (pid $!)"
+}
+
 # 1. First start from the download: the window asks whether to install into Applications.
 case "$APP" in
   /Applications/*|"$HOME/Applications/"*) ;;
-  *) /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" --install-from "$APP" >>"$LOG" 2>&1
-     log "install window ended with code $?"; exit 0 ;;
+  *) open_window --install-from "$APP"; exit 0 ;;
 esac
 
 # 3. Daily schedule (LaunchAgent). If the app is deleted, the schedule removes itself.
@@ -71,6 +78,5 @@ fi
 launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null
 
 # 4. The app window.
-log "opening window"
-/usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" >>"$LOG" 2>&1
-log "window process ended with code $?"
+open_window
+exit 0
