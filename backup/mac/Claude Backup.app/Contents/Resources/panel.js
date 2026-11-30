@@ -12,7 +12,7 @@ var shellApp = Application.currentApplication();
 shellApp.includeStandardAdditions = true;
 
 // AppKit constants, with their numeric values in case the bridge does not know a name.
-function K(name, fallback) { var v; try { v = $[name]; } catch (e) { v = undefined; } return (v === undefined || v === null || typeof v === 'object') ? fallback : v; }
+function K(name, fallback) { var v; try { v = $[name]; } catch (e) { v = undefined; } return (v === undefined || v === null || (typeof v === 'object' && typeof fallback !== 'string')) ? fallback : v; }
 var C = {
   BoxCustom: K('NSBoxCustom', 4), BoxSeparator: K('NSBoxSeparator', 2), NoTitle: K('NSNoTitle', 0),
   Truncate: K('NSLineBreakByTruncatingTail', 4), Wrap: K('NSLineBreakByWordWrapping', 0),
@@ -378,16 +378,44 @@ function buildMenu() {
   $.NSApp.mainMenu = bar;
 }
 
+function logLine(m) {
+  sh('mkdir -p ' + q(STATE_DIR) + ' && printf "%s panel: %s\\n" "$(date "+%Y-%m-%d %H:%M:%S")" ' + q(m) + ' >> ' + q(STATE_DIR + '/app.log'));
+}
+
+// First start from the download: offer to install into Applications.
+function installFlow(appPath) {
+  if (alert('Установить Claude Backup в «Программы»?', 'Раз в день, вечером, приложение будет само сохранять полный бэкап Claude в папку ClaudeBackups. После установки скачанный файл можно удалить.', ['Установить', 'Отмена']) !== 0) return;
+  var out = sh(q(appPath + '/Contents/MacOS/ClaudeBackup') + ' --do-install 2>&1');
+  logLine('install: ' + out);
+  if (out.indexOf('ok:') !== 0) {
+    alert('Не получилось установить', 'Перетащите «Claude Backup» в папку «Программы» вручную и откройте его оттуда.\n\n' + out);
+  }
+}
+
 function run(argv) {
   RES = argv[0];
   SCRIPT = RES + '/claude-backup.sh';
   STATE_DIR = $.NSHomeDirectory().js + '/Library/Application Support/ClaudeBackup';
+  logLine('start ' + (argv[1] || ''));
 
   var app = $.NSApplication.sharedApplication;
   app.setActivationPolicy(C.Regular);
   var appIcon = $.NSImage.alloc.initWithContentsOfFile(RES + '/AppIcon.icns');
   if (appIcon && !appIcon.isNil()) app.applicationIconImage = appIcon;
   buildMenu();
+  app.finishLaunching;
+  app.activateIgnoringOtherApps(true);
+
+  if (argv[1] === '--install-from') { installFlow(argv[2]); return 'install'; }
+
+  // Very first start: whose backups are these (the name goes into the file name).
+  var nameNow = sh('cat ' + q(STATE_DIR + '/name') + ' 2>/dev/null');
+  if (!nameNow) {
+    var guess = sh('/bin/bash ' + q(SCRIPT) + ' --status | sed -n "s/^name=//p"');
+    var n = askText('Как вас подписывать в названии файла бэкапа?', 'Это имя будет в названии каждого файла бэкапа.', guess);
+    writeState('name', n || guess || 'user');
+  }
+
   var win = buildWindow();
   refresh();
   // Self-test: CB_SNAPSHOT=/path/out.png renders the window into a picture and quits.
@@ -401,6 +429,18 @@ function run(argv) {
   }
   win.makeKeyAndOrderFront(null);
   app.activateIgnoringOtherApps(true);
-  $.NSTimer.scheduledTimerWithTimeIntervalTargetSelectorUserInfoRepeats(1, handler, 'tick:', null, true);
-  app.run;
+  logLine('window shown');
+
+  // Event loop (osascript has no app.run loop of its own).
+  var mask = K('NSEventMaskAny', 4294967295);
+  var mode = K('NSDefaultRunLoopMode', 'kCFRunLoopDefaultMode');
+  var lastTick = Date.now();
+  while (true) {
+    var ev = app.nextEventMatchingMaskUntilDateInModeDequeue(mask, $.NSDate.dateWithTimeIntervalSinceNow(0.2), mode, true);
+    if (ev && !ev.isNil()) app.sendEvent(ev);
+    app.updateWindows;
+    if (Date.now() - lastTick >= 1000) { lastTick = Date.now(); tick(); }
+    if (!win.isVisible && !win.isMiniaturized) break;
+  }
+  return 'closed';
 }

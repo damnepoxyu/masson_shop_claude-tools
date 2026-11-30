@@ -107,13 +107,13 @@ Claude Backup — маленькое приложение для Mac и Windows.
 
 Пришлите тому, кто помогает с настройкой, файл журнала:
 
-- Mac: `~/Library/Application Support/ClaudeBackup/backup.log`
+- Mac: `~/Library/Application Support/ClaudeBackup/backup.log` и `app.log` (запуск приложения)
   (в Finder: меню **Переход → Переход к папке**, вставьте этот путь)
 - Windows: `%LOCALAPPDATA%\ClaudeBackup\backup.log` (Win+R, вставьте путь, Enter)
 
 ## Для того, кто помогает с настройкой
 
-- Mac: `mac/Claude Backup.app`. `Contents/MacOS/ClaudeBackup` (bash) ставит приложение в «Программы»,
+- Mac: `mac/Claude Backup.app` (LSUIElement, все окна рисует panel.js). `Contents/MacOS/ClaudeBackup` (bash) ставит приложение в «Программы»,
   LaunchAgent `~/Library/LaunchAgents/com.claudebackup.daily.plist` (каждые 10 минут и при входе;
   если приложение удалено, агент удаляет себя сам) и открывает окно `Contents/Resources/panel.js`
   (встроенный JavaScript for Automation + Cocoa). Бэкап: `Contents/Resources/claude-backup.sh`

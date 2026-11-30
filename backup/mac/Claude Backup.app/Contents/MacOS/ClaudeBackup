@@ -1,6 +1,7 @@
 #!/bin/bash
-# Claude Backup.app launcher: installs the app into Applications, sets up the daily schedule
-# and opens the app window (Resources/panel.js, built-in macOS JavaScript + Cocoa).
+# Claude Backup.app launcher: sets up the daily schedule and opens the app window
+# (Resources/panel.js, built-in macOS JavaScript + Cocoa). All dialogs are in the window itself:
+# dialogs shown from this shell script would open behind other windows.
 set -u
 RES="$(cd "$(dirname "$0")/../Resources" && pwd)"
 APP="$(cd "$RES/../.." && pwd)"
@@ -8,58 +9,37 @@ STATE="$HOME/Library/Application Support/ClaudeBackup"
 LABEL="com.claudebackup.daily"
 PLIST="$HOME/Library/LaunchAgents/$LABEL.plist"
 mkdir -p "$STATE"
-export CB_ICON="$RES/AppIcon.icns"
+
+LOG="$STATE/app.log"
+log() { echo "$(date '+%Y-%m-%d %H:%M:%S') launcher: $*" >> "$LOG"; }
+log "start from $APP args: $*"
 
 # Started in the background by the schedule to pick the claude.ai export from Downloads.
 for a in "$@"; do
   [ "$a" = "--pick-export" ] && exec /bin/bash "$RES/claude-backup.sh" --pick-export
 done
 
-dialog() { # text button1 [button2] -> pressed button
-  osascript - "$@" <<'AS' 2>/dev/null
-on run argv
-  set b to {item 2 of argv}
-  if (count of argv) > 2 then set b to {item 3 of argv, item 2 of argv}
-  activate
-  button returned of (display dialog (item 1 of argv) with title "Claude Backup" buttons b default button (item 2 of argv) with icon POSIX file (system attribute "CB_ICON"))
-end run
-AS
-}
+# Called by the window after the user pressed "Установить": copy into Applications and start from there.
+if [ "${1:-}" = "--do-install" ]; then
+  TARGET="/Applications"
+  [ -w "$TARGET" ] || { TARGET="$HOME/Applications"; mkdir -p "$TARGET"; }
+  rm -rf "$TARGET/Claude Backup.app"
+  if ditto "$APP" "$TARGET/Claude Backup.app"; then
+    xattr -dr com.apple.quarantine "$TARGET/Claude Backup.app" 2>/dev/null
+    log "installed into $TARGET"
+    open "$TARGET/Claude Backup.app"
+    echo "ok: $TARGET"
+  else
+    echo "copy failed into $TARGET"
+  fi
+  exit 0
+fi
 
-# 1. First start from the download: copy the app into Applications and start it from there.
+# 1. First start from the download: the window asks whether to install into Applications.
 case "$APP" in
   /Applications/*|"$HOME/Applications/"*) ;;
-  *)
-    b="$(dialog "Установить Claude Backup в «Программы»?
-
-Раз в день, вечером, приложение будет само сохранять полный бэкап Claude в папку ClaudeBackups. После установки скачанный файл можно удалить." "Установить" "Отмена")"
-    [ "$b" = "Установить" ] || exit 0
-    TARGET="/Applications"
-    [ -w "$TARGET" ] || { TARGET="$HOME/Applications"; mkdir -p "$TARGET"; }
-    rm -rf "$TARGET/Claude Backup.app"
-    if ! ditto "$APP" "$TARGET/Claude Backup.app"; then
-      dialog "Не получилось скопировать приложение в «Программы». Перетащите «Claude Backup» в папку «Программы» вручную и откройте его оттуда." "OK" >/dev/null
-      exit 1
-    fi
-    xattr -dr com.apple.quarantine "$TARGET/Claude Backup.app" 2>/dev/null
-    open "$TARGET/Claude Backup.app"
-    exit 0 ;;
+  *) exec /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" --install-from "$APP" 2>>"$LOG" ;;
 esac
-
-# 2. Very first start: ask whose backups these are (the name goes into the file name).
-if [ ! -s "$STATE/name" ]; then
-  cur=""
-  [ -f "$HOME/.claude.json" ] && cur="$(osascript -l JavaScript "$RES/sanitize.js" --name "$HOME/.claude.json" 2>/dev/null)"
-  [ -n "$cur" ] || cur="$(id -F 2>/dev/null)"
-  n="$(osascript - "$cur" <<'AS' 2>/dev/null
-on run argv
-  activate
-  text returned of (display dialog "Как вас подписывать в названии файла бэкапа?" default answer (item 1 of argv) with title "Claude Backup" buttons {"Сохранить"} default button 1 with icon POSIX file (system attribute "CB_ICON"))
-end run
-AS
-)"
-  printf '%s' "${n:-$cur}" > "$STATE/name"
-fi
 
 # 3. Daily schedule (LaunchAgent). If the app is deleted, the schedule removes itself.
 NEW_PLIST="<?xml version=\"1.0\" encoding=\"UTF-8\"?>
@@ -90,4 +70,5 @@ fi
 launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || launchctl bootstrap "gui/$(id -u)" "$PLIST" 2>/dev/null
 
 # 4. The app window.
-exec /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES"
+log "opening window"
+exec /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" 2>>"$LOG"
