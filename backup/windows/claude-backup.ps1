@@ -118,7 +118,7 @@ function Pick-Export {
   New-Item -ItemType Directory -Force -Path $ExportDir | Out-Null
   $outFile = Join-Path $ExportDir ("claude-chats-$UserTag-" + $best.LastWriteTime.ToString('yyyy-MM-dd_HH-mm') + '.zip')
   Copy-Item -Force $best.FullName "$outFile.part"; Move-Item -Force "$outFile.part" $outFile
-  Get-ChildItem $ExportDir -Filter 'claude-chats-*.zip' | Where-Object { $_.FullName -ne $outFile } | Remove-Item -Force
+  Get-ChildItem $ExportDir -Filter 'claude-chats-*.zip' | Where-Object { $_.Name -ne (Split-Path $outFile -Leaf) } | Remove-Item -Force
   Put 'chats-file-mtime' ([DateTimeOffset]$best.LastWriteTime).ToUnixTimeSeconds()
   Put 'chats-picked' $NowTs
   Remove-Item (Join-Path $State 'chats-requested') -Force -ErrorAction SilentlyContinue
