@@ -118,7 +118,7 @@ case "${1:-}" in
     done_slot="$(cat "$STATE/last-slot" 2>/dev/null)"
     from="${WINDOW%-*}"; to="${WINDOW#*-}"
     if [ "$done_slot" = "$SLOT" ]; then
-      if [ "$SLOT" = "$TODAY" ]; then next="Завтра, $from–$to"; else next="Сегодня, $from–$to"; fi
+      if [ "$SLOT" = "$TODAY" ]; then next="Завтра, ${from}–${to}"; else next="Сегодня, ${from}–${to}"; fi
     elif [ "$SLOT" = "$TODAY" ]; then next="Сегодня до $to"
     else next="В ближайшие 10 минут"; fi
     echo "paused=$([ -f "$STATE/paused" ] && echo 1 || echo 0)"

@@ -114,6 +114,7 @@ $src = Join-Path $T 'exp'; Utf8 "$src\conversations.json" '[]'
 New-Item -ItemType Directory -Force -Path "$H\Downloads" | Out-Null; Copy-Item $exp "$H\Downloads\"
 RunBackup @('-ChatsRequested') | Out-Null
 RunBackup @('-PickExport') | Out-Null
+Get-ChildItem "$B\claude-ai-export" -Force -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "  export folder: $($_.Name)" }
 Check 'claude.ai export picked into archive' { @(Get-ChildItem "$B\claude-ai-export" -Filter 'claude-chats-*.zip' -ErrorAction SilentlyContinue).Count -eq 1 }
 Check 'pick remembered (chats-picked)' { ([IO.File]::ReadAllText("$S\chats-picked")).Trim() -match '^\d+$' }
 Remove-Item $exp -ErrorAction SilentlyContinue
@@ -158,7 +159,7 @@ Start-Process $lnk
 Start-Sleep -Seconds 12
 function PanelProcs { @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*panel.ps1*' }) }
 PanelProcs | ForEach-Object { Write-Host "  running: $($_.ProcessId) $($_.CommandLine)" }
-Check 'app opens from the Start menu shortcut' { (PanelProcs).Count -eq 1 }
+Check 'app opens from the Start menu shortcut' { @(PanelProcs).Count -eq 1 }
 try {
   $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
 } catch { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
@@ -167,7 +168,7 @@ $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size)
 Start-Process $lnk
 Start-Sleep -Seconds 12
 PanelProcs | ForEach-Object { Write-Host "  running: $($_.ProcessId) $($_.CommandLine)" }
-Check 'opening again does not open a second window' { (PanelProcs).Count -eq 1 }
+Check 'opening again does not open a second window' { @(PanelProcs).Count -eq 1 }
 Check 'second start brought the window forward' { (Get-Content "$State\app.log" -Raw -Encoding UTF8) -match 'already open' }
 PanelProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 
