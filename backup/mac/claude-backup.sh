@@ -9,19 +9,28 @@
 #   claude-backup.sh --now    make a backup right now
 set -u
 
-KEEP=3                       # how many newest backups to keep
-EVENING_HOUR=20              # the daily backup is due from 20:00
-DEST="${CLAUDE_BACKUP_DIR:-$HOME/ClaudeBackups}"
+KEEP_DAYS=3                  # keep backups of the 3 most recent days
+EVENING_HOUR=18              # a new day's backup is due from 18:00 (tries at 18, 20, 22, else next morning)
 STATE="${CLAUDE_BACKUP_STATE:-$HOME/Library/Application Support/ClaudeBackup}"
+DEFAULT_DEST="$HOME/ClaudeBackups"
+DEST="${CLAUDE_BACKUP_DIR:-$(cat "$STATE/dest" 2>/dev/null)}"
+[ -n "$DEST" ] || DEST="$DEFAULT_DEST"
 CLAUDE_DIR="${CLAUDE_CONFIG_DIR:-$HOME/.claude}"
 CLAUDE_JSON="$HOME/.claude.json"
 DESKTOP_DIR="${CLAUDE_DESKTOP_DIR:-$HOME/Library/Application Support/Claude}"
 EXPORT_DIR="$DEST/claude-ai-export"
 HERE="$(cd "$(dirname "$0")" && pwd)"
 
-mkdir -p "$DEST" "$STATE" "$EXPORT_DIR"
+mkdir -p "$STATE"
 LOG="$STATE/backup.log"
 log() { echo "$(date '+%Y-%m-%d %H:%M:%S') $*" >> "$LOG"; }
+# If the chosen folder can't be written (disk unplugged, macOS privacy block), use the default one.
+if ! mkdir -p "$DEST" 2>/dev/null || ! ( : > "$DEST/.write-test" ) 2>/dev/null; then
+  log "cannot write to $DEST, using $DEFAULT_DEST"
+  DEST="$DEFAULT_DEST"; EXPORT_DIR="$DEST/claude-ai-export"; mkdir -p "$DEST"
+fi
+rm -f "$DEST/.write-test"
+mkdir -p "$EXPORT_DIR"
 
 # "Slot" = the evening this backup belongs to: today after 20:00, otherwise yesterday.
 day_offset() { date -v"$1"d +%Y-%m-%d 2>/dev/null || date -d "$1 day" +%Y-%m-%d; }
@@ -45,7 +54,15 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/claude-backup.XXXXXX")"
 trap 'rm -rf "$TMP" "$LOCK"' EXIT
 
-USER_TAG="$(printf %s "$(id -un)" | tr -c 'A-Za-z0-9._-' '_')"
+# Name in the file: the name chosen at install, else the Claude account name, else the Mac user's full name.
+PERSON="$(cat "$STATE/name" 2>/dev/null)"
+if [ -z "$PERSON" ] && [ -f "$CLAUDE_JSON" ]; then
+  if command -v osascript >/dev/null 2>&1; then PERSON="$(osascript -l JavaScript "$HERE/sanitize.js" --name "$CLAUDE_JSON" 2>/dev/null)"
+  elif command -v node >/dev/null 2>&1; then PERSON="$(node "$HERE/sanitize.js" --name "$CLAUDE_JSON" 2>/dev/null)"; fi
+fi
+[ -n "$PERSON" ] || PERSON="$(id -F 2>/dev/null)"
+[ -n "$PERSON" ] || PERSON="$(id -un)"
+USER_TAG="$(printf %s "$PERSON" | sed 's#[/\\:*?"<>|[:cntrl:]]#_#g; s/[[:space:]][[:space:]]*/_/g')"
 STAMP="$(date +%Y-%m-%d_%H-%M)"
 NAME="claude-backup-${USER_TAG}-${STAMP}"
 STAGE="$TMP/$NAME"
@@ -152,9 +169,12 @@ mv -f "$OUT.part" "$OUT"
 echo "$SLOT" > "$STATE/last-slot"
 log "done $OUT ($(du -h "$OUT" | cut -f1), $FILES files)"
 
-# Keep only the newest $KEEP backups.
-ls -1 "$DEST"/claude-backup-*.zip 2>/dev/null | sort -r | tail -n +$((KEEP + 1)) | while read -r old; do
-  rm -f "$old" && log "deleted old $old"
+# Keep backups of the $KEEP_DAYS most recent days, delete older ones.
+date_of() { basename "$1" | sed -E 's/.*([0-9]{4}-[0-9]{2}-[0-9]{2})_[0-9]{2}-[0-9]{2}\.zip$/\1/'; }
+KEEP_DATES="$(for f in "$DEST"/claude-backup-*.zip; do [ -f "$f" ] && date_of "$f"; done | sort -ru | head -n "$KEEP_DAYS")"
+for f in "$DEST"/claude-backup-*.zip; do
+  [ -f "$f" ] || continue
+  if ! printf '%s\n' "$KEEP_DATES" | grep -qx "$(date_of "$f")"; then rm -f "$f" && log "deleted old $f"; fi
 done
 # Trim the log.
 tail -n 500 "$LOG" > "$LOG.tmp" 2>/dev/null && mv -f "$LOG.tmp" "$LOG"
