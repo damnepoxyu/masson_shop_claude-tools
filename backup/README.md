@@ -33,7 +33,7 @@ Claude Backup — маленькое приложение для Mac и Windows.
 3. Нажмите **Да**, проверьте своё имя и нажмите **Сохранить**.
 4. Появятся ярлыки **Claude Backup** в меню «Пуск» и на рабочем столе. Скачанную папку можно удалить.
 
-Права администратора не нужны. Иногда на секунду может мелькнуть синее окно, это нормально.
+Права администратора не нужны.
 
 ---
 
@@ -109,19 +109,22 @@ Claude Backup — маленькое приложение для Mac и Windows.
 
 - Mac: `~/Library/Application Support/ClaudeBackup/backup.log` и `app.log` (запуск приложения)
   (в Finder: меню **Переход → Переход к папке**, вставьте этот путь)
-- Windows: `%LOCALAPPDATA%\ClaudeBackup\backup.log` (Win+R, вставьте путь, Enter)
+- Windows: `%LOCALAPPDATA%\ClaudeBackup\backup.log` и `app.log` (Win+R, вставьте путь, Enter)
 
 ## Для того, кто помогает с настройкой
 
-- Mac: `mac/Claude Backup.app` (LSUIElement, все окна рисует panel.js). `Contents/MacOS/ClaudeBackup` (bash) ставит приложение в «Программы»,
-  LaunchAgent `~/Library/LaunchAgents/com.claudebackup.daily.plist` (каждые 10 минут и при входе;
-  если приложение удалено, агент удаляет себя сам) и открывает окно `Contents/Resources/panel.js`
-  (встроенный JavaScript for Automation + Cocoa). Бэкап: `Contents/Resources/claude-backup.sh`
-  (`--now`, `--status`, `--pick-export`, `--chats-requested`). Самопроверка окна:
-  `CB_SNAPSHOT=/tmp/w.png osascript -l JavaScript panel.js <Resources>` рисует окно в картинку.
+- Mac: `mac/Claude Backup.app` — обычное приложение на Swift/SwiftUI (Apple Silicon + Intel, macOS 13+).
+  Исходник `mac/app/ClaudeBackup.swift`, сборка `mac/build.sh` (нужны Xcode Command Line Tools).
+  При первом запуске копирует себя в «Программы», ставит LaunchAgent
+  `~/Library/LaunchAgents/com.claudebackup.daily.plist` (каждые 10 минут и при входе; если приложение
+  удалено, агент удаляет себя сам). Бэкап делает `Contents/Resources/claude-backup.sh`
+  (`--now`, `--status`, `--pick-export`, `--chats-requested`).
 - Windows: `windows/panel.ps1` (установка, окно на WinForms, `-Uninstall`), `windows/claude-backup.ps1`
   (`-Now`, `-PickExport`, `-ChatsRequested`). Ставится в `%LOCALAPPDATA%\ClaudeBackup\app`, задача
   планировщика «Claude Backup», ярлыки в «Пуск» и на рабочем столе, запись в «Приложениях» (HKCU).
+  Всё запускается через `launch.vbs`, поэтому окно консоли не мелькает.
+- Автотесты на настоящих Mac и Windows: `tests/test-mac.sh`, `tests/test-windows.ps1`, запускаются
+  в GitHub Actions (`.github/workflows/backup-app.yml`) при каждом изменении папки `backup`.
 - Состояние: Mac `~/Library/Application Support/ClaudeBackup`, Windows `%LOCALAPPDATA%\ClaudeBackup`.
   Файлы: `paused`, `dest`, `name`, `window`, `last-slot`, `target`, `chats-*`, `backup.log`.
 - Не копируются: `.credentials.json`, `~/.claude/ide` (токены), `shell-snapshots`, кэши, плагины,

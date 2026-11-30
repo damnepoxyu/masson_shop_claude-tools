@@ -94,7 +94,7 @@ $before = (Zips).Count; RunBackup @() | Out-Null
 Check 'paused: no backup' { (Zips).Count -eq $before }
 Remove-Item "$S\paused"
 
-foreach ($d in '2020-01-01', '2020-01-02', '2020-01-03', '2020-01-04') { [IO.File]::WriteAllText("$B\claude-backup-X-${d}_20-00.zip", '') }
+foreach ($day in '2020-01-01', '2020-01-02', '2020-01-03', '2020-01-04') { [IO.File]::WriteAllText("$B\claude-backup-X-${d}_20-00.zip", '') }
 RunBackup @('-Now') | Out-Null
 Check 'keeps backups of 3 days' { @(Zips | ForEach-Object { $_.Name.Substring($_.Name.Length - 20, 10) } | Sort-Object -Unique).Count -eq 3 }
 
@@ -157,10 +157,10 @@ Start-Sleep -Seconds 12
 function PanelProcs { @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*panel.ps1*' }) }
 Check 'app opens from the Start menu shortcut' { (PanelProcs).Count -eq 1 }
 try {
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-} catch { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
-$scr = New-Object System.Drawing.Bitmap($b.Width, $b.Height); $g = [System.Drawing.Graphics]::FromImage($scr)
-$g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $scr.Save((Join-Path $Out 'screen-open.png')); $g.Dispose(); $scr.Dispose()
+  $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+} catch { Add-Type -AssemblyName System.Windows.Forms, System.Drawing; $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds }
+$scr = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height); $g = [System.Drawing.Graphics]::FromImage($scr)
+$g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size); $scr.Save((Join-Path $Out 'screen-open.png')); $g.Dispose(); $scr.Dispose()
 Start-Process $lnk
 Start-Sleep -Seconds 12
 Check 'opening again does not open a second window' { (PanelProcs).Count -eq 1 }

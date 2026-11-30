@@ -16,11 +16,37 @@ jobs:
         run: bash backup/mac/build.sh "$RUNNER_TEMP/build"
       - name: Test on a real Mac
         run: bash backup/tests/test-mac.sh "$RUNNER_TEMP/build/Claude Backup.app" "$RUNNER_TEMP/out"
+      - name: Check the app as users get it (GitHub "Download ZIP")
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -x
+          Z="$RUNNER_TEMP/dl"; mkdir -p "$Z"
+          gh api "repos/${{ github.repository }}/zipball/${{ github.sha }}" > "$Z/repo.zip"
+          xattr -w com.apple.quarantine "0083;$(printf %x $(date +%s));Safari;" "$Z/repo.zip"
+          ditto -x -k "$Z/repo.zip" "$Z/x"
+          A="$(find "$Z/x" -maxdepth 4 -name 'Claude Backup.app' -type d | head -1)"
+          if [ -z "$A" ]; then echo "no committed app yet"; exit 0; fi
+          ls -l "$A/Contents/MacOS"
+          codesign --verify --deep --strict --verbose=2 "$A"
+          spctl --assess --type execute --verbose "$A" || echo "(not notarized: Gatekeeper asks once, expected)"
+          lipo -info "$A/Contents/MacOS/ClaudeBackup"
       - name: Pack app
         if: always()
         run: |
           mkdir -p "$RUNNER_TEMP/pkg"
           [ -d "$RUNNER_TEMP/build/Claude Backup.app" ] && ditto -c -k --keepParent "$RUNNER_TEMP/build/Claude Backup.app" "$RUNNER_TEMP/pkg/Claude-Backup-mac.zip" || true
+      - name: Print screenshots (base64)
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/out" 2>/dev/null || exit 0
+          head -60 zip-listing.txt status.txt 2>/dev/null
+          for f in *.png; do
+            [ -f "$f" ] || continue
+            sips -Z 1300 -s format jpeg -s formatOptions 70 "$f" --out "/tmp/$f.jpg" >/dev/null
+            echo "=====IMG $f"; base64 -i "/tmp/$f.jpg" | tr -d '\n'; echo; echo "=====END"
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -40,8 +66,44 @@ jobs:
       - name: Test on real Windows
         shell: powershell
         run: powershell -NoProfile -ExecutionPolicy Bypass -File backup\tests\test-windows.ps1 -Out "$env:RUNNER_TEMP\out"
+      - name: Print screenshots (base64)
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Drawing
+          Get-ChildItem "$env:RUNNER_TEMP\out" -Filter *.png -ErrorAction SilentlyContinue | ForEach-Object {
+            $img = [System.Drawing.Image]::FromFile($_.FullName)
+            $k = [math]::Min(1.0, 1300 / [math]::Max($img.Width, $img.Height))
+            $bmp = New-Object System.Drawing.Bitmap($img, [int]($img.Width * $k), [int]($img.Height * $k))
+            $ms = New-Object IO.MemoryStream; $bmp.Save($ms, [System.Drawing.Imaging.ImageFormat]::Jpeg)
+            Write-Output "=====IMG $($_.Name)"; Write-Output ([Convert]::ToBase64String($ms.ToArray())); Write-Output '=====END'
+          }
+          Get-ChildItem "$env:RUNNER_TEMP\out" -Filter *.log -ErrorAction SilentlyContinue | ForEach-Object { Write-Output "== $($_.Name)"; Get-Content $_.FullName -Encoding UTF8 }
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: windows-test-results
           path: ${{ runner.temp }}/out
+
+  # When everything passed on both systems, put the built Mac app into the branch,
+  # so "Code > Download ZIP" gives people a ready app.
+  publish-mac-app:
+    needs: [mac, windows]
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: mac-app
+          path: ${{ runner.temp }}/pkg
+      - name: Commit built app
+        run: |
+          rm -rf "backup/mac/Claude Backup.app"
+          ditto -x -k "$RUNNER_TEMP/pkg/Claude-Backup-mac.zip" backup/mac/
+          git add -A "backup/mac/Claude Backup.app"
+          if git diff --cached --quiet; then echo "app unchanged"; exit 0; fi
+          git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -m "Built Claude Backup.app (tested on macOS and Windows in CI)"
+          git push origin HEAD:${{ github.ref_name }}

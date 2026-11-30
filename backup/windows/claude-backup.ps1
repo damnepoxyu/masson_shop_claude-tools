@@ -73,11 +73,11 @@ $FromMin = [int]$Window.Substring(0, 2) * 60 + [int]$Window.Substring(3, 2)
 $ToMin = [int]$Window.Substring(6, 2) * 60 + [int]$Window.Substring(9, 2)
 if ($ToMin -le $FromMin) { $ToMin = $FromMin + 1 }
 
-$now = Get-Date
-$NowMin = $now.Hour * 60 + $now.Minute
-$Today = $now.ToString('yyyy-MM-dd')
+$Started = Get-Date
+$NowMin = $Started.Hour * 60 + $Started.Minute
+$Today = $Started.ToString('yyyy-MM-dd')
 # "Slot" = the day this backup belongs to. A new slot starts at the window start time.
-$Slot = if ($NowMin -ge $FromMin) { $Today } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
+$Slot = if ($NowMin -ge $FromMin) { $Today } else { $Started.AddDays(-1).ToString('yyyy-MM-dd') }
 
 # Name in the file: the name chosen at install, else the Claude account name, else the Windows user name.
 $Person = ReadState 'name'
@@ -116,13 +116,13 @@ function Pick-Export {
     } | Select-Object -First 1
   if (-not $best) { return }
   New-Item -ItemType Directory -Force -Path $ExportDir | Out-Null
-  $out = Join-Path $ExportDir ("claude-chats-$UserTag-" + $best.LastWriteTime.ToString('yyyy-MM-dd_HH-mm') + '.zip')
-  Copy-Item -Force $best.FullName "$out.part"; Move-Item -Force "$out.part" $out
-  Get-ChildItem $ExportDir -Filter 'claude-chats-*.zip' | Where-Object { $_.FullName -ne $out } | Remove-Item -Force
+  $outFile = Join-Path $ExportDir ("claude-chats-$UserTag-" + $best.LastWriteTime.ToString('yyyy-MM-dd_HH-mm') + '.zip')
+  Copy-Item -Force $best.FullName "$outFile.part"; Move-Item -Force "$outFile.part" $outFile
+  Get-ChildItem $ExportDir -Filter 'claude-chats-*.zip' | Where-Object { $_.FullName -ne $outFile } | Remove-Item -Force
   Put 'chats-file-mtime' ([DateTimeOffset]$best.LastWriteTime).ToUnixTimeSeconds()
   Put 'chats-picked' $NowTs
   Remove-Item (Join-Path $State 'chats-requested') -Force -ErrorAction SilentlyContinue
-  Log "picked claude.ai export $($best.FullName) -> $out"
+  Log "picked claude.ai export $($best.FullName) -> $outFile"
   Notify 'Обычные чаты Claude добавлены в архив. Они попадут в следующий бэкап.'
 }
 
@@ -159,7 +159,7 @@ try { $lock = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None') } 
 
 $Tmp = Join-Path $env:TEMP ("claude-backup-" + [guid]::NewGuid().ToString('N'))
 try {
-  $Name = "claude-backup-$UserTag-" + $now.ToString('yyyy-MM-dd_HH-mm')
+  $Name = "claude-backup-$UserTag-" + $Started.ToString('yyyy-MM-dd_HH-mm')
   $Stage = Join-Path $Tmp $Name
   New-Item -ItemType Directory -Force -Path $Stage | Out-Null
   Log "start $Name"
@@ -201,11 +201,11 @@ try {
     return $v
   }
 
-  function Save-Clean($in, $out) {
+  function Save-Clean($in, $outFile) {
     try {
       $j = [IO.File]::ReadAllText($in) | ConvertFrom-Json
       $txt = (Clean $j) | ConvertTo-Json -Depth 100
-      [IO.File]::WriteAllText($out, $txt, (New-Object Text.UTF8Encoding $false))
+      [IO.File]::WriteAllText($outFile, $txt, (New-Object Text.UTF8Encoding $false))
     } catch { Log "skip $in (could not clean): $_" }
   }
 
@@ -256,7 +256,7 @@ try {
   $os = (Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue).Caption
   $info = @(
     'Claude backup',
-    "Created:  $($now.ToString('yyyy-MM-dd HH:mm:ss zzz'))",
+    "Created:  $($Started.ToString('yyyy-MM-dd HH:mm:ss zzz'))",
     "User:     $env:USERNAME",
     "Computer: $env:COMPUTERNAME",
     "System:   $os",
@@ -280,8 +280,8 @@ try {
   # Keep backups of the $KeepDays most recent days, delete older ones.
   $all = Get-ChildItem $Dest -Filter 'claude-backup-*.zip' | Where-Object { $_.Name -match '(\d{4}-\d{2}-\d{2})_\d{2}-\d{2}\.zip$' } |
     ForEach-Object { [pscustomobject]@{ File = $_; Day = ([regex]::Match($_.Name, '(\d{4}-\d{2}-\d{2})_\d{2}-\d{2}\.zip$')).Groups[1].Value } }
-  $keepDays = @($all | Select-Object -ExpandProperty Day -Unique | Sort-Object -Descending | Select-Object -First $KeepDays)
-  $all | Where-Object { $keepDays -notcontains $_.Day } | ForEach-Object {
+  $keepList = @($all | Select-Object -ExpandProperty Day -Unique | Sort-Object -Descending | Select-Object -First $KeepDays)
+  $all | Where-Object { $keepList -notcontains $_.Day } | ForEach-Object {
     Remove-Item $_.File.FullName -Force; Log "deleted old $($_.File.FullName)"
   }
   $lines = Get-Content $Log -Tail 500 -ErrorAction SilentlyContinue

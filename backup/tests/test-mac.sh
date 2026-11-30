@@ -34,21 +34,21 @@ check "manual backup creates a zip" '[ -f "$OUTZIP" ]'
 check "file name has account name" 'case "$OUTZIP" in *claude-backup-Тест_Тестов-20*) true;; *) false;; esac'
 L="$(unzip -l "$OUTZIP")"
 echo "$L" > "$OUT/zip-listing.txt"
-check "Claude Code chat included" 'echo "$L" | grep -q "claude-code/projects/-Users-a-proj/s.jsonl"'
-check "Cowork session included" 'echo "$L" | grep -q "local-agent-mode-sessions/s1/a.jsonl"'
-check "no .credentials.json" '! echo "$L" | grep -q credentials'
-check "no ide lock files" '! echo "$L" | grep -q "/ide/"'
-check "no shell snapshots" '! echo "$L" | grep -q shell-snapshots'
-check "no desktop config.json (login token)" '! echo "$L" | grep -q "claude-desktop/config.json"'
-check "no Local Storage / Cache / Cookies" '! echo "$L" | grep -qE "Local Storage|/Cache/|Cookies"'
+check "Claude Code chat included" 'echo "$L" | grep -aq "claude-code/projects/-Users-a-proj/s.jsonl"'
+check "Cowork session included" 'echo "$L" | grep -aq "local-agent-mode-sessions/s1/a.jsonl"'
+check "no .credentials.json" '! echo "$L" | grep -aq credentials'
+check "no ide lock files" '! echo "$L" | grep -aq "/ide/"'
+check "no shell snapshots" '! echo "$L" | grep -aq shell-snapshots'
+check "no desktop config.json (login token)" '! echo "$L" | grep -aq "claude-desktop/config.json"'
+check "no Local Storage / Cache / Cookies" '! echo "$L" | grep -aqE "Local Storage|/Cache/|Cookies"'
 X="$T/x"; mkdir -p "$X"; (cd "$X" && unzip -q "$OUTZIP")
 CJ="$(cat "$X"/*/claude-code/claude.json)"; echo "$CJ" > "$OUT/sanitized-claude.json"
-check "claude.json keeps cost and token counters" 'echo "$CJ" | grep -q "\"lastCost\": 1.25" && echo "$CJ" | grep -q lastTotalInputTokens'
-check "claude.json has no API key" '! echo "$CJ" | grep -q "sk-ant"'
-check "settings.json env removed" '! grep -q ANTHROPIC_API_KEY "$X"/*/claude-code/settings.json'
-check "desktop MCP config cleaned" '! grep -q "\"K\"" "$X"/*/claude-desktop/claude_desktop_config.json'
-check "key inside chat redacted" 'grep -q "\[REDACTED\]" "$X"/*/claude-code/projects/-Users-a-proj/s.jsonl && ! grep -q sk-ant "$X"/*/claude-code/projects/-Users-a-proj/s.jsonl'
-check "token usage kept in chat" 'grep -q output_tokens "$X"/*/claude-code/projects/-Users-a-proj/s.jsonl'
+check "claude.json keeps cost and token counters" 'echo "$CJ" | grep -aq "\"lastCost\": 1.25" && echo "$CJ" | grep -aq lastTotalInputTokens'
+check "claude.json has no API key" '! echo "$CJ" | grep -aq "sk-ant"'
+check "settings.json env removed" '! grep -aq ANTHROPIC_API_KEY "$X"/*/claude-code/settings.json'
+check "desktop MCP config cleaned" '! grep -aq "\"K\"" "$X"/*/claude-desktop/claude_desktop_config.json'
+check "key inside chat redacted" 'grep -aq "\[REDACTED\]" "$X"/*/claude-code/projects/-Users-a-proj/s.jsonl && ! grep -aq sk-ant "$X"/*/claude-code/projects/-Users-a-proj/s.jsonl'
+check "token usage kept in chat" 'grep -aq output_tokens "$X"/*/claude-code/projects/-Users-a-proj/s.jsonl'
 
 # Schedule logic: window that started a minute ago -> backup now; again -> nothing new.
 NOWM=$(( 10#$(date +%H) * 60 + 10#$(date +%M) ))
@@ -80,11 +80,11 @@ HOME="$H" /bin/bash "$SCRIPT" --chats-requested
 HOME="$H" /bin/bash "$SCRIPT" --pick-export
 check "claude.ai export picked into archive" 'ls "$H/ClaudeBackups/claude-ai-export"/claude-chats-*.zip >/dev/null 2>&1'
 ST="$(HOME="$H" /bin/bash "$SCRIPT" --status)"; echo "$ST" > "$OUT/status.txt"
-check "status reports picked chats" 'echo "$ST" | grep -qE "^chats_picked=[1-9]"'
+check "status reports picked chats" 'echo "$ST" | grep -aqE "^chats_picked=[1-9]"'
 cp "$S/backup.log" "$OUT/backup-script.log" 2>/dev/null
 
 # ---------- 2. The app ----------
-check "app binary is universal" 'lipo -info "$APP/Contents/MacOS/ClaudeBackup" | grep -q "x86_64 arm64\|arm64 x86_64"'
+check "app binary is universal" 'lipo -info "$APP/Contents/MacOS/ClaudeBackup" | grep -aq "x86_64 arm64\|arm64 x86_64"'
 check "app is signed (ad-hoc)" 'codesign --verify --deep "$APP"'
 RS="$HOME/Library/Application Support/ClaudeBackup"
 mkdir -p "$RS"; printf 'Тест' > "$RS/name"
@@ -99,7 +99,7 @@ check "installs into /Applications" '[ -x "/Applications/Claude Backup.app/Conte
 sleep 12
 PIDS="$(pgrep -f "/Applications/Claude Backup.app/Contents/MacOS/ClaudeBackup")"
 check "installed app is running" '[ -n "$PIDS" ]'
-check "window was shown" 'grep -q "window shown" "$RS/app.log"'
+check "window was shown" 'grep -aq "window shown" "$RS/app.log"'
 check "schedule (LaunchAgent) loaded" 'launchctl print "gui/$(id -u)/com.claudebackup.daily" >/dev/null 2>&1'
 screencapture -x "$OUT/screen-after-install.png" 2>/dev/null
 open "/Applications/Claude Backup.app"; sleep 5

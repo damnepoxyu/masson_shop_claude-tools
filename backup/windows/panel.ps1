@@ -204,14 +204,14 @@ function New-Card($y, $h) {
   $p.Tag = @()
   $form.Controls.Add($p); return $p
 }
-function New-Row($card, $y, $glyph, $name, $link, $onClick) {
+function New-Row($card, $y, $glyphChar, $name, $linkText, $onClick) {
   if ($y -gt 0) { $card.Tag = @($card.Tag) + $y }
-  New-Label $card $glyph 12 ($y + 10) 26 24 $GLYPH $ORANGE | Out-Null
+  New-Label $card $glyphChar 12 ($y + 10) 26 24 $GLYPH $ORANGE | Out-Null
   New-Label $card $name 44 ($y + 11) 128 22 $UI $GRAY | Out-Null
-  $v = New-Label $card '' 174 ($y + 11) $(if ($link) { 196 } else { 280 }) 22 $UIB
-  if ($link) {
+  $v = New-Label $card '' 174 ($y + 11) $(if ($linkText) { 196 } else { 280 }) 22 $UIB
+  if ($linkText) {
     $ll = New-Object System.Windows.Forms.LinkLabel
-    $ll.Text = $link; $ll.TextAlign = 'MiddleRight'; $ll.LinkColor = $LINK; $ll.ActiveLinkColor = $LINK
+    $ll.Text = $linkText; $ll.TextAlign = 'MiddleRight'; $ll.LinkColor = $LINK; $ll.ActiveLinkColor = $LINK
     $ll.LinkBehavior = 'HoverUnderline'; $ll.Location = New-Object System.Drawing.Point(372, ($y + 10)); $ll.Size = New-Object System.Drawing.Size(84, 24)
     $ll.Add_LinkClicked($onClick); $card.Controls.Add($ll)
   }
@@ -235,7 +235,7 @@ $dot.Location = New-Object System.Drawing.Point(94, 24); $dot.Size = New-Object 
 $dot.Font = New-Object System.Drawing.Font('Segoe MDL2 Assets', 10); $dot.ForeColor = [System.Drawing.Color]::White; $dot.TextAlign = 'MiddleCenter'
 $gp = New-Object System.Drawing.Drawing2D.GraphicsPath; $gp.AddEllipse(0, 0, 24, 24); $dot.Region = New-Object System.Drawing.Region($gp)
 $form.Controls.Add($dot)
-$title = New-Label $form '' 124 18 360 34 (New-Object System.Drawing.Font('Segoe UI Semibold', 15))
+$hdrTitle = New-Label $form '' 124 18 360 34 (New-Object System.Drawing.Font('Segoe UI Semibold', 15))
 $subtitle = New-Label $form '' 94 52 390 22 $UI $GRAY
 
 # Card 1: last / next
@@ -359,7 +359,7 @@ function Refresh-UI {
 
   $dot.BackColor = if ($paused) { $AMBER } else { $GREEN }
   $dot.Text = if ($paused) { [string][char]0xE769 } else { [string][char]0xE73E }
-  $title.Text = if ($paused) { 'Автобэкап на паузе' } else { 'Автобэкап включён' }
+  $hdrTitle.Text = if ($paused) { 'Автобэкап на паузе' } else { 'Автобэкап включён' }
   $subtitle.Text = if ($running) { 'Сейчас делается бэкап…' } elseif ($paused) { 'Бэкапы сами не делаются. Включите переключатель «Автобэкап».' } elseif ($done) { 'Сегодняшний бэкап уже сделан' } else { 'Сегодняшний бэкап ещё впереди' }
 
   $f = Get-ChildItem (Dest) -Filter 'claude-backup-*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
