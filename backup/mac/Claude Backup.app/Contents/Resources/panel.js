@@ -1,7 +1,24 @@
 // Claude Backup window for macOS.
 // Built-in macOS JavaScript (JXA) + Cocoa, nothing to install.
 // Run: osascript -l JavaScript panel.js <Resources folder>
+ObjC.import('Foundation');
+// Early log (no shell needed), so a hang at start shows up in app.log.
+function early(m) {
+  try {
+    var dir = $.NSHomeDirectory().js + '/Library/Application Support/ClaudeBackup';
+    var path = dir + '/app.log';
+    var fm = $.NSFileManager.defaultManager;
+    fm.createDirectoryAtPathWithIntermediateDirectoriesAttributesError(dir, true, $(), null);
+    if (!fm.fileExistsAtPath(path)) fm.createFileAtPathContentsAttributes(path, $.NSData.data, $());
+    var h = $.NSFileHandle.fileHandleForWritingAtPath(path);
+    h.seekToEndOfFile;
+    h.writeData($(new Date().toISOString() + ' panel: ' + m + '\n').dataUsingEncoding($.NSUTF8StringEncoding));
+    h.closeFile;
+  } catch (e) {}
+}
+early('script loaded');
 ObjC.import('Cocoa');
+early('Cocoa imported');
 
 var RES = '';
 var SCRIPT = '';
@@ -10,6 +27,7 @@ var CHATS_URL = 'https://claude.ai/settings/data-privacy-controls';
 
 var shellApp = Application.currentApplication();
 shellApp.includeStandardAdditions = true;
+early('standard additions ready');
 
 // AppKit constants, with their numeric values in case the bridge does not know a name.
 function K(name, fallback) { var v; try { v = $[name]; } catch (e) { v = undefined; } return (v === undefined || v === null || (typeof v === 'object' && typeof fallback !== 'string')) ? fallback : v; }
@@ -294,6 +312,7 @@ ObjC.registerSubclass({
   }
 });
 var handler = $.CBHandler.alloc.init;
+early('handler class registered');
 
 function buildWindow() {
   var win = $.NSWindow.alloc.initWithContentRectStyleMaskBackingDefer(
@@ -396,6 +415,7 @@ function run(argv) {
   RES = argv[0];
   SCRIPT = RES + '/claude-backup.sh';
   STATE_DIR = $.NSHomeDirectory().js + '/Library/Application Support/ClaudeBackup';
+  early('run() called');
   logLine('start ' + (argv[1] || ''));
 
   var app = $.NSApplication.sharedApplication;
@@ -403,7 +423,9 @@ function run(argv) {
   var appIcon = $.NSImage.alloc.initWithContentsOfFile(RES + '/AppIcon.icns');
   if (appIcon && !appIcon.isNil()) app.applicationIconImage = appIcon;
   buildMenu();
+  early('menu built');
   app.finishLaunching;
+  early('finishLaunching done');
   app.activateIgnoringOtherApps(true);
 
   if (argv[1] === '--install-from') { installFlow(argv[2]); return 'install'; }

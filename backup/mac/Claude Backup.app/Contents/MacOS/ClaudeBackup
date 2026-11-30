@@ -38,7 +38,8 @@ fi
 # 1. First start from the download: the window asks whether to install into Applications.
 case "$APP" in
   /Applications/*|"$HOME/Applications/"*) ;;
-  *) exec /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" --install-from "$APP" 2>>"$LOG" ;;
+  *) /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" --install-from "$APP" >>"$LOG" 2>&1
+     log "install window ended with code $?"; exit 0 ;;
 esac
 
 # 3. Daily schedule (LaunchAgent). If the app is deleted, the schedule removes itself.
@@ -71,4 +72,5 @@ launchctl print "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || launchctl bootstrap "gu
 
 # 4. The app window.
 log "opening window"
-exec /usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" 2>>"$LOG"
+/usr/bin/osascript -l JavaScript "$RES/panel.js" "$RES" >>"$LOG" 2>&1
+log "window process ended with code $?"
