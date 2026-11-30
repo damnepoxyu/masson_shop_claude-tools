@@ -15,18 +15,18 @@ Passwords and login tokens are never included. Reply in the person's language (u
 Find out the operating system, then run the installed script:
 
 - macOS:
-  `/bin/bash "$HOME/Library/Application Support/ClaudeBackup/bin/claude-backup.sh" --now`
+  `/bin/bash "/Applications/Claude Backup.app/Contents/Resources/claude-backup.sh" --now`
 - Windows (PowerShell):
-  `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeBackup\bin\claude-backup.ps1" -Now`
+  `powershell -NoProfile -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\ClaudeBackup\app\claude-backup.ps1" -Now`
 
 The script prints the path of the new zip. Tell the person the file name, its size and the folder it is in,
 ready to send.
 
-If the script is not there, the auto-backup is not installed. Tell the person to double-click
-`Claude Backup.command` (Mac) or `Claude Backup.bat` (Windows) from the backup kit and press "Установить".
+If the script is not there, Claude Backup is not installed. Tell the person to open
+`Claude Backup` (Mac) or `Claude Backup.bat` (Windows) from the downloaded kit and press "Установить".
 
 If you run inside a sandbox or a virtual machine (for example Cowork) and cannot reach the person's home
-folder, do not try to work around it. Tell the person to open the "Claude Backup" panel and press
+folder, do not try to work around it. Tell the person to open the Claude Backup app and press
 "Сделать бэкап сейчас".
 
 ## Check status

@@ -8,6 +8,9 @@
 #                             time inside the chosen window (default 18:00-22:00). If the computer
 #                             was off the whole window, the backup is made as soon as it is back on.
 #   claude-backup.sh --now    make a backup right now
+#   claude-backup.sh --status           print status for the app window (key=value lines)
+#   claude-backup.sh --pick-export      take a fresh claude.ai export zip from Downloads into the archive
+#   claude-backup.sh --chats-requested  remember that the user just asked claude.ai for an export
 set -u
 
 KEEP_DAYS=3                  # keep backups of the 3 most recent days
@@ -20,6 +23,9 @@ CLAUDE_JSON="$HOME/.claude.json"
 DESKTOP_DIR="${CLAUDE_DESKTOP_DIR:-$HOME/Library/Application Support/Claude}"
 EXPORT_DIR="$DEST/claude-ai-export"
 HERE="$(cd "$(dirname "$0")" && pwd)"
+APP_BUNDLE=""
+case "$HERE" in *.app/Contents/Resources) APP_BUNDLE="${HERE%/Contents/Resources}";; esac
+CHATS_PERIOD=172800          # remind to export claude.ai chats every 2 days
 
 mkdir -p "$STATE"
 LOG="$STATE/backup.log"
@@ -58,11 +64,100 @@ day_offset() { date -v"$1"d +%Y-%m-%d 2>/dev/null || date -d "$1 day" +%Y-%m-%d;
 TODAY="$(date +%Y-%m-%d)"
 if [ "$NOW_MIN" -ge "$FROM_MIN" ]; then SLOT="$TODAY"; else SLOT="$(day_offset -1)"; fi
 
+# Name in the file: the name chosen at install, else the Claude account name, else the Mac user's full name.
+PERSON="$(cat "$STATE/name" 2>/dev/null)"
+if [ -z "$PERSON" ] && [ -f "$CLAUDE_JSON" ]; then
+  if command -v osascript >/dev/null 2>&1; then PERSON="$(osascript -l JavaScript "$HERE/sanitize.js" --name "$CLAUDE_JSON" 2>/dev/null)"
+  elif command -v node >/dev/null 2>&1; then PERSON="$(node "$HERE/sanitize.js" --name "$CLAUDE_JSON" 2>/dev/null)"; fi
+fi
+[ -n "$PERSON" ] || PERSON="$(id -F 2>/dev/null)"
+[ -n "$PERSON" ] || PERSON="$(id -un)"
+USER_TAG="$(printf %s "$PERSON" | sed 's#[/\\:*?"<>|[:cntrl:]]#_#g; s/[[:space:]][[:space:]]*/_/g')"
+NOW_TS=$(date +%s)
+if [ "$(uname)" = Darwin ]; then mtime() { stat -f %m "$1" 2>/dev/null || echo 0; }
+else mtime() { stat -c %Y "$1" 2>/dev/null || echo 0; }; fi
+num() { local v; v="$(cat "$1" 2>/dev/null)"; case "$v" in ''|*[!0-9]*) echo 0;; *) echo "$v";; esac; }
+
+# --- claude.ai chats (they live in the cloud, only a manual export can be archived) ---
+chats_due() { # epoch of the next "export your chats" reminder
+  local picked reminded base
+  picked=$(num "$STATE/chats-picked"); reminded=$(num "$STATE/chats-reminded")
+  if [ "$picked" -eq 0 ] && [ "$reminded" -eq 0 ]; then
+    reminded=$((NOW_TS - CHATS_PERIOD + 3600)); echo "$reminded" > "$STATE/chats-reminded"   # first reminder in 1 hour
+  fi
+  base=$picked; [ "$reminded" -gt "$base" ] && base=$reminded
+  echo $((base + CHATS_PERIOD))
+}
+
+pick_export() { # copy the newest claude.ai export zip from Downloads into the archive folder
+  local dl="$HOME/Downloads" seen best="" best_m=0 f m
+  seen=$(num "$STATE/chats-file-mtime")
+  ls "$dl" >/dev/null 2>&1 || return 0
+  while IFS= read -r f; do
+    [ -f "$f" ] || continue
+    m=$(mtime "$f")
+    [ "$m" -gt "$seen" ] && [ "$m" -gt "$best_m" ] || continue
+    if unzip -l "$f" 2>/dev/null | grep -q 'conversations\.json'; then best="$f"; best_m=$m; fi
+  done < <(find "$dl" -maxdepth 1 -type f -name '*.zip' -mtime -30 2>/dev/null)
+  [ -n "$best" ] || return 0
+  mkdir -p "$EXPORT_DIR"
+  local out; out="$EXPORT_DIR/claude-chats-${USER_TAG}-$(date -r "$best_m" +%Y-%m-%d_%H-%M 2>/dev/null || date +%Y-%m-%d_%H-%M).zip"
+  if cp -f "$best" "$out.part" && mv -f "$out.part" "$out"; then
+    for f in "$EXPORT_DIR"/claude-chats-*.zip; do [ "$f" = "$out" ] || rm -f "$f"; done
+    echo "$best_m" > "$STATE/chats-file-mtime"
+    echo "$NOW_TS" > "$STATE/chats-picked"
+    rm -f "$STATE/chats-requested"
+    log "picked claude.ai export $best -> $out"
+    notify "Обычные чаты Claude добавлены в архив. Они попадут в следующий бэкап." "Glass"
+  fi
+}
+
+case "${1:-}" in
+  --status)
+    last="$(ls -1t "$DEST"/claude-backup-*.zip 2>/dev/null | head -n 1)"
+    done_slot="$(cat "$STATE/last-slot" 2>/dev/null)"
+    from="${WINDOW%-*}"; to="${WINDOW#*-}"
+    if [ "$done_slot" = "$SLOT" ]; then
+      if [ "$SLOT" = "$TODAY" ]; then next="Завтра, $from–$to"; else next="Сегодня, $from–$to"; fi
+    elif [ "$SLOT" = "$TODAY" ]; then next="Сегодня до $to"
+    else next="В ближайшие 10 минут"; fi
+    echo "paused=$([ -f "$STATE/paused" ] && echo 1 || echo 0)"
+    echo "running=$([ -d "$STATE/running.lock" ] && echo 1 || echo 0)"
+    echo "window=$WINDOW"
+    echo "name=$PERSON"
+    echo "dest=$DEST"
+    echo "last_file=$last"
+    echo "last_epoch=$([ -n "$last" ] && mtime "$last" || echo 0)"
+    echo "last_size=$([ -n "$last" ] && du -h "$last" | cut -f1 | tr -d ' ')"
+    echo "today_done=$([ "$done_slot" = "$SLOT" ] && echo 1 || echo 0)"
+    echo "next=$next"
+    echo "chats_picked=$(num "$STATE/chats-picked")"
+    echo "chats_due=$(chats_due)"
+    echo "chats_requested=$(num "$STATE/chats-requested")"
+    exit 0 ;;
+  --pick-export) pick_export; exit 0 ;;
+  --chats-requested) echo "$NOW_TS" > "$STATE/chats-requested"; exit 0 ;;
+esac
+
 FORCE=0
 [ "${1:-}" = "--now" ] && FORCE=1
 
 if [ $FORCE -eq 0 ]; then
   if [ -f "$STATE/paused" ]; then exit 0; fi
+  # Reminder to export claude.ai chats, every 2 days.
+  if [ "$NOW_TS" -ge "$(chats_due)" ]; then
+    echo "$NOW_TS" > "$STATE/chats-reminded"
+    notify "Обычные чаты claude.ai не попадают в автобэкап сами. Откройте Claude Backup и нажмите «Выгрузить обычные чаты», чтобы они были в архиве." "Glass"
+  fi
+  # After the user asked claude.ai for an export, look for the downloaded file (for 7 days).
+  if [ $((NOW_TS - $(num "$STATE/chats-requested"))) -lt 604800 ]; then
+    if [ -n "$APP_BUNDLE" ]; then
+      # Run through the app so macOS asks for Downloads access once, in the app's name.
+      open -g -j -a "$APP_BUNDLE" --args --pick-export 2>/dev/null
+    else
+      pick_export
+    fi
+  fi
   if [ "$(cat "$STATE/last-slot" 2>/dev/null)" = "$SLOT" ]; then exit 0; fi
   if [ "$SLOT" = "$TODAY" ]; then
     # Pick a random time inside today's window once, then wait for it.
@@ -86,15 +181,6 @@ fi
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/claude-backup.XXXXXX")"
 trap 'rm -rf "$TMP" "$LOCK"' EXIT
 
-# Name in the file: the name chosen at install, else the Claude account name, else the Mac user's full name.
-PERSON="$(cat "$STATE/name" 2>/dev/null)"
-if [ -z "$PERSON" ] && [ -f "$CLAUDE_JSON" ]; then
-  if command -v osascript >/dev/null 2>&1; then PERSON="$(osascript -l JavaScript "$HERE/sanitize.js" --name "$CLAUDE_JSON" 2>/dev/null)"
-  elif command -v node >/dev/null 2>&1; then PERSON="$(node "$HERE/sanitize.js" --name "$CLAUDE_JSON" 2>/dev/null)"; fi
-fi
-[ -n "$PERSON" ] || PERSON="$(id -F 2>/dev/null)"
-[ -n "$PERSON" ] || PERSON="$(id -un)"
-USER_TAG="$(printf %s "$PERSON" | sed 's#[/\\:*?"<>|[:cntrl:]]#_#g; s/[[:space:]][[:space:]]*/_/g')"
 STAMP="$(date +%Y-%m-%d_%H-%M)"
 NAME="claude-backup-${USER_TAG}-${STAMP}"
 STAGE="$TMP/$NAME"

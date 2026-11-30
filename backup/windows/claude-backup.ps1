@@ -5,8 +5,10 @@
 #   claude-backup.ps1        scheduled run (every 10 minutes): one backup a day, at a random time inside
 #                            the chosen window (default 18:00-22:00). If the computer was off the whole
 #                            window, the backup is made as soon as it is back on.
-#   claude-backup.ps1 -Now   make a backup right now
-param([switch]$Now)
+#   claude-backup.ps1 -Now             make a backup right now
+#   claude-backup.ps1 -PickExport      take a fresh claude.ai export zip from Downloads into the archive
+#   claude-backup.ps1 -ChatsRequested  remember that the user just asked claude.ai for an export
+param([switch]$Now, [switch]$PickExport, [switch]$ChatsRequested)
 $ErrorActionPreference = 'Continue'
 
 $KeepDays = 3        # keep backups of the 3 most recent days
@@ -78,8 +80,66 @@ $Today = $now.ToString('yyyy-MM-dd')
 # "Slot" = the day this backup belongs to. A new slot starts at the window start time.
 $Slot = if ($NowMin -ge $FromMin) { $Today } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
 $SlotFile = Join-Path $State 'last-slot'
+
+# Name in the file: the name chosen at install, else the Claude account name, else the Windows user name.
+$NameFile = Join-Path $State 'name'
+$Person = if (Test-Path $NameFile) { (Get-Content $NameFile -Raw -Encoding UTF8).Trim() } else { '' }
+if (-not $Person -and (Test-Path $ClaudeJson)) {
+  try {
+    $acc = ([IO.File]::ReadAllText($ClaudeJson) | ConvertFrom-Json).oauthAccount
+    if ($acc.displayName) { $Person = $acc.displayName } elseif ($acc.emailAddress) { $Person = ($acc.emailAddress -split '@')[0] }
+  } catch {}
+}
+if (-not $Person) { $Person = $env:USERNAME }
+$UserTag = (($Person -replace '[\\/:*?"<>|\x00-\x1f]', '_') -replace '\s+', '_')
+
+# --- claude.ai chats (they live in the cloud, only a manual export can be archived) ---
+$ChatsPeriod = 172800   # remind every 2 days
+$NowTs = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+function Num($file) { $p = Join-Path $State $file; if (Test-Path $p) { $v = (Get-Content $p -Raw).Trim(); if ($v -match '^\d+$') { return [long]$v } }; return [long]0 }
+function Put($file, $value) { Set-Content -Path (Join-Path $State $file) -Value $value -Encoding ASCII }
+
+function Chats-Due {
+  $picked = Num 'chats-picked'; $reminded = Num 'chats-reminded'
+  if ($picked -eq 0 -and $reminded -eq 0) { $reminded = $NowTs - $ChatsPeriod + 3600; Put 'chats-reminded' $reminded }  # first reminder in 1 hour
+  return ([math]::Max($picked, $reminded) + $ChatsPeriod)
+}
+
+function Pick-Export {
+  try { $dl = (New-Object -ComObject Shell.Application).NameSpace('shell:Downloads').Self.Path } catch { $dl = $null }
+  if (-not $dl) { $dl = Join-Path $env:USERPROFILE 'Downloads' }
+  if (-not (Test-Path $dl)) { return }
+  $seen = Num 'chats-file-mtime'
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $best = Get-ChildItem $dl -Filter '*.zip' -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-30) -and ([DateTimeOffset]$_.LastWriteTime).ToUnixTimeSeconds() -gt $seen } |
+    Sort-Object LastWriteTime -Descending | Where-Object {
+      try { $z = [IO.Compression.ZipFile]::OpenRead($_.FullName); $ok = @($z.Entries | Where-Object { $_.Name -eq 'conversations.json' }).Count -gt 0; $z.Dispose(); $ok } catch { $false }
+    } | Select-Object -First 1
+  if (-not $best) { return }
+  New-Item -ItemType Directory -Force -Path $ExportDir | Out-Null
+  $out = Join-Path $ExportDir ("claude-chats-$UserTag-" + $best.LastWriteTime.ToString('yyyy-MM-dd_HH-mm') + '.zip')
+  Copy-Item -Force $best.FullName "$out.part"; Move-Item -Force "$out.part" $out
+  Get-ChildItem $ExportDir -Filter 'claude-chats-*.zip' | Where-Object { $_.FullName -ne $out } | Remove-Item -Force
+  Put 'chats-file-mtime' ([DateTimeOffset]$best.LastWriteTime).ToUnixTimeSeconds()
+  Put 'chats-picked' $NowTs
+  Remove-Item (Join-Path $State 'chats-requested') -Force -ErrorAction SilentlyContinue
+  Log "picked claude.ai export $($best.FullName) -> $out"
+  Notify 'Обычные чаты Claude добавлены в архив. Они попадут в следующий бэкап.'
+}
+
+if ($PickExport) { Pick-Export; exit 0 }
+if ($ChatsRequested) { Put 'chats-requested' $NowTs; exit 0 }
+
 if (-not $Now) {
   if (Test-Path (Join-Path $State 'paused')) { exit 0 }
+  # Reminder to export claude.ai chats, every 2 days.
+  if ($NowTs -ge (Chats-Due)) {
+    Put 'chats-reminded' $NowTs
+    Notify 'Обычные чаты claude.ai не попадают в автобэкап сами. Откройте Claude Backup и нажмите «Выгрузить обычные чаты», чтобы они были в архиве.'
+  }
+  # After the user asked claude.ai for an export, look for the downloaded file (for 7 days).
+  if (($NowTs - (Num 'chats-requested')) -lt 604800) { Pick-Export }
   if ((Test-Path $SlotFile) -and ((Get-Content $SlotFile -Raw).Trim() -eq $Slot)) { exit 0 }
   if ($Slot -eq $Today) {
     # Pick a random time inside today's window once, then wait for it.
@@ -100,17 +160,6 @@ try { $lock = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None') } 
 
 $Tmp = Join-Path $env:TEMP ("claude-backup-" + [guid]::NewGuid().ToString('N'))
 try {
-  # Name in the file: the name chosen at install, else the Claude account name, else the Windows user name.
-  $NameFile = Join-Path $State 'name'
-  $Person = if (Test-Path $NameFile) { (Get-Content $NameFile -Raw -Encoding UTF8).Trim() } else { '' }
-  if (-not $Person -and (Test-Path $ClaudeJson)) {
-    try {
-      $acc = ([IO.File]::ReadAllText($ClaudeJson) | ConvertFrom-Json).oauthAccount
-      if ($acc.displayName) { $Person = $acc.displayName } elseif ($acc.emailAddress) { $Person = ($acc.emailAddress -split '@')[0] }
-    } catch {}
-  }
-  if (-not $Person) { $Person = $env:USERNAME }
-  $UserTag = (($Person -replace '[\\/:*?"<>|\x00-\x1f]', '_') -replace '\s+', '_')
   $Name = "claude-backup-$UserTag-" + $now.ToString('yyyy-MM-dd_HH-mm')
   $Stage = Join-Path $Tmp $Name
   New-Item -ItemType Directory -Force -Path $Stage | Out-Null
