@@ -7,12 +7,41 @@ on:
   workflow_dispatch:
 
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-latest, macos-15, macos-13, windows-latest, ubuntu-latest]
-    runs-on: ${{ matrix.os }}
+  mac:
+    runs-on: macos-15
+    timeout-minutes: 30
     steps:
-      - run: echo ok
-        shell: bash
+      - uses: actions/checkout@v4
+      - name: Build universal app
+        run: bash backup/mac/build.sh "$RUNNER_TEMP/build"
+      - name: Test on a real Mac
+        run: bash backup/tests/test-mac.sh "$RUNNER_TEMP/build/Claude Backup.app" "$RUNNER_TEMP/out"
+      - name: Pack app
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pkg"
+          [ -d "$RUNNER_TEMP/build/Claude Backup.app" ] && ditto -c -k --keepParent "$RUNNER_TEMP/build/Claude Backup.app" "$RUNNER_TEMP/pkg/Claude-Backup-mac.zip" || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-app
+          path: ${{ runner.temp }}/pkg
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-test-results
+          path: ${{ runner.temp }}/out
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test on real Windows
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File backup\tests\test-windows.ps1 -Out "$env:RUNNER_TEMP\out"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-test-results
+          path: ${{ runner.temp }}/out

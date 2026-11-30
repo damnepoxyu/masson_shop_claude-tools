@@ -3,6 +3,8 @@
 # shortcuts, "Apps" entry for uninstalling, daily schedule), then opens the window.
 #   panel.ps1             open the window (installs/updates first if started from the download)
 #   panel.ps1 -Uninstall  remove Claude Backup (used by Settings > Apps)
+# For automated tests: CB_TEST=1 answers every question with the first button,
+# CB_SNAPSHOT=<file.png> draws the window into a picture and closes it.
 param([switch]$Uninstall)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
@@ -18,24 +20,37 @@ $UninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Claud
 $DefaultDest = Join-Path $env:USERPROFILE 'ClaudeBackups'
 $Title = 'Бэкап Claude'
 $ChatsUrl = 'https://claude.ai/settings/data-privacy-controls'
-$Version = '0.3'
+$Version = '1.0'
+$IsTest = $env:CB_TEST -eq '1'
+$Snapshot = $env:CB_SNAPSHOT
+$Wscript = Join-Path $env:WINDIR 'System32\wscript.exe'
 
-function Msg($text, $buttons = 'OK', $icon = 'Information') { [System.Windows.Forms.MessageBox]::Show($text, $Title, $buttons, $icon) }
+function AppLog($m) {
+  try { New-Item -ItemType Directory -Force -Path $State | Out-Null
+        Add-Content -Path (Join-Path $State 'app.log') -Value ('{0} {1}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) -Encoding UTF8 } catch {}
+}
+function Msg($text, $buttons = 'OK', $icon = 'Information') {
+  AppLog "dialog: $($text -replace '\s+', ' ')"
+  if ($IsTest) { if ($buttons -match 'Yes') { return 'Yes' } return 'OK' }
+  [System.Windows.Forms.MessageBox]::Show($text, $Title, $buttons, $icon)
+}
 function StateFile($n) { Join-Path $State $n }
-function ReadState($n) { $p = StateFile $n; if (Test-Path $p) { return (Get-Content $p -Raw -Encoding UTF8).Trim() } return '' }
-function WriteState($n, $v) { New-Item -ItemType Directory -Force -Path $State | Out-Null; Set-Content -Path (StateFile $n) -Value $v -Encoding UTF8 }
+function ReadState($n) { $p = StateFile $n; if (Test-Path -LiteralPath $p) { try { return [IO.File]::ReadAllText($p).Trim() } catch {} } return '' }
+function WriteState($n, $v) { New-Item -ItemType Directory -Force -Path $State | Out-Null; [IO.File]::WriteAllText((StateFile $n), [string]$v) }
 function NumState($n) { $v = ReadState $n; if ($v -match '^\d+$') { return [long]$v } return [long]0 }
 function Dest { $d = ReadState 'dest'; if ($d) { return $d } return $DefaultDest }
-function Window { $w = ReadState 'window'; if ($w -match '^\d{2}:\d{2}-\d{2}:\d{2}$') { return $w } return '18:00-22:00' }
+function Window { $w = ReadState 'window'; if ($w -match '^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$') { return $w } return '18:00-22:00' }
 function PsArgs($file, $extra) { '-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}" {1}' -f $file, $extra }
+# Scheduled task and shortcuts start the scripts through launch.vbs, so no console window ever flashes.
+function VbsArgs($ps1, $extra) { ('"{0}" {1} {2}' -f (Join-Path $AppDir 'launch.vbs'), $ps1, $extra).Trim() }
 
 # ---------------- install / uninstall ----------------
 function Shortcut($path) {
   $s = (New-Object -ComObject WScript.Shell).CreateShortcut($path)
-  $s.TargetPath = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
-  $s.Arguments = PsArgs (Join-Path $AppDir 'panel.ps1') ''
+  $s.TargetPath = $Wscript
+  $s.Arguments = VbsArgs 'panel.ps1' ''
+  $s.WorkingDirectory = $AppDir
   $s.IconLocation = "$Icon,0"
-  $s.WindowStyle = 7
   $s.Description = 'Бэкап Claude'
   $s.Save()
 }
@@ -67,16 +82,19 @@ function Ask-Text($question, $value) {
   $c = New-Object System.Windows.Forms.Button; $c.Text = 'Отмена'; $c.DialogResult = 'Cancel'
   $c.Location = New-Object System.Drawing.Point(272, 98); $c.Size = New-Object System.Drawing.Size(114, 32); $f.Controls.Add($c)
   $f.AcceptButton = $ok; $f.CancelButton = $c
+  if ($IsTest) { return $value }
   if ($f.ShowDialog() -ne 'OK') { return $null }
   return $t.Text.Trim()
 }
 
 function Install-App {
   New-Item -ItemType Directory -Force -Path $AppDir, (Dest) | Out-Null
-  foreach ($f in 'panel.ps1', 'claude-backup.ps1', 'ClaudeBackup.ico', 'ClaudeBackup.png') { Copy-Item -Force (Join-Path $Here $f) (Join-Path $AppDir $f) }
+  if ($Here.TrimEnd('\') -ne $AppDir.TrimEnd('\')) {
+    foreach ($f in 'panel.ps1', 'claude-backup.ps1', 'launch.vbs', 'ClaudeBackup.ico', 'ClaudeBackup.png') { Copy-Item -Force (Join-Path $Here $f) (Join-Path $AppDir $f) }
+  }
 
   # Schedule: checks every 10 minutes and at sign-in; the script decides when to make the one backup a day.
-  $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument (PsArgs $Script '')
+  $action = New-ScheduledTaskAction -Execute $Wscript -Argument (VbsArgs 'claude-backup.ps1' '') -WorkingDirectory $AppDir
   $user = "$env:USERDOMAIN\$env:USERNAME"
   $every10 = New-ScheduledTaskTrigger -Daily -At '00:00'
   $every10.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 10) `
@@ -93,10 +111,9 @@ function Install-App {
 
   # Settings > Apps entry with "Uninstall"
   New-Item -Path $UninstallKey -Force | Out-Null
-  $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
   $vals = @{
     DisplayName = 'Claude Backup'; DisplayVersion = $Version; Publisher = 'Claude Backup'; DisplayIcon = $Icon
-    InstallLocation = $AppDir; UninstallString = '"{0}" {1}' -f $ps, (PsArgs (Join-Path $AppDir 'panel.ps1') '-Uninstall')
+    InstallLocation = $AppDir; UninstallString = '"{0}" {1}' -f $Wscript, (VbsArgs 'panel.ps1' '-Uninstall')
   }
   foreach ($k in $vals.Keys) { New-ItemProperty -Path $UninstallKey -Name $k -Value $vals[$k] -PropertyType String -Force | Out-Null }
   foreach ($k in 'NoModify', 'NoRepair') { New-ItemProperty -Path $UninstallKey -Name $k -Value 1 -PropertyType DWord -Force | Out-Null }
@@ -110,9 +127,11 @@ function Uninstall-App {
   Remove-Item (Join-Path ([Environment]::GetFolderPath('Desktop')) 'Claude Backup.lnk') -Force -ErrorAction SilentlyContinue
   Remove-Item $UninstallKey -Recurse -Force -ErrorAction SilentlyContinue
   Remove-Item $State -Recurse -Force -ErrorAction SilentlyContinue
+  if (Test-Path $State) { Start-Sleep -Seconds 2; Remove-Item $State -Recurse -Force -ErrorAction SilentlyContinue }
   Msg "Claude Backup удалён.`r`n`r`nБэкапы остались в папке:`r`n$dest`r`nЕё можно удалить вручную, если она больше не нужна." | Out-Null
 }
 
+AppLog "start from $Here (uninstall=$Uninstall test=$IsTest)"
 if ($Uninstall) { Uninstall-App; exit 0 }
 
 try {
@@ -132,11 +151,21 @@ try {
     Start-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
   }
 } catch {
+  AppLog "install failed: $_"
   Msg ("Не получилось установить Claude Backup.`r`n`r`n$_`r`n`r`nСделайте снимок экрана этого окна и отправьте тому, кто помогает с настройкой.") 'OK' 'Error' | Out-Null
   exit 1
 }
 
 # ---------------- window ----------------
+# Only one window at a time: a second start just brings the open window to the front.
+$mutex = New-Object System.Threading.Mutex($false, 'Local\ClaudeBackupWindow')
+$haveMutex = $false
+try { $haveMutex = $mutex.WaitOne(0) } catch [System.Threading.AbandonedMutexException] { $haveMutex = $true }
+if (-not $haveMutex) {
+  AppLog 'already open, bringing the window to the front'
+  try { Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.Interaction]::AppActivate($Title) } catch {}
+  exit 0
+}
 $ORANGE = [System.Drawing.Color]::FromArgb(201, 100, 66)
 $GREEN = [System.Drawing.Color]::FromArgb(15, 157, 88)
 $AMBER = [System.Drawing.Color]::FromArgb(230, 140, 0)
@@ -358,6 +387,7 @@ function Update-Timer {
 
 $bNow.Add_Click({
   if ($script:proc) { return }
+  AppLog 'backup now'
   $script:proc = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList (PsArgs $Script '-Now')
   $bNow.Enabled = $false; $bNow.Text = '  Делаю бэкап…'
   Refresh-UI
@@ -370,10 +400,13 @@ $timer.Add_Tick({
   $script:ticks++
   if ($script:proc -and $script:proc.HasExited) {
     $code = $script:proc.ExitCode; $script:proc = $null
+    AppLog "backup now finished, code $code"
     $bNow.Enabled = $true; $bNow.Text = '  Сделать бэкап сейчас'
     Refresh-UI
     $f = Get-ChildItem (Dest), $DefaultDest -Filter 'claude-backup-*.zip' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
-    if ($code -eq 0 -and $f) {
+    if ($code -eq 2) {
+      Msg 'Бэкап уже делается в фоне по расписанию. Подождите пару минут, потом посмотрите «Последний бэкап».' | Out-Null
+    } elseif ($code -eq 0 -and $f) {
       if ((Msg "Бэкап готов:`r`n$($f.Name)`r`n`r`nПоказать файл?" 'YesNo') -eq 'Yes') { Start-Process explorer.exe "/select,`"$($f.FullName)`"" }
     } else {
       Msg "Не получилось сделать бэкап.`r`nПодробности в файле:`r`n$State\backup.log`r`n`r`nОтправьте этот файл тому, кто помогает с настройкой." 'OK' 'Error' | Out-Null
@@ -386,5 +419,31 @@ $timer.Add_Tick({
 })
 $timer.Start()
 
-Refresh-UI
-[void]$form.ShowDialog()
+$form.Add_Shown({
+  AppLog 'window shown'
+  $form.Activate()
+  if ($Snapshot) {
+    $form.Refresh()
+    $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
+    $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
+    $bmp.Save($Snapshot, [System.Drawing.Imaging.ImageFormat]::Png); $bmp.Dispose()
+    try {
+      $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+      $scr = New-Object System.Drawing.Bitmap($b.Width, $b.Height)
+      $g = [System.Drawing.Graphics]::FromImage($scr); $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size); $g.Dispose()
+      $scr.Save(($Snapshot -replace '\.png$', '-screen.png'), [System.Drawing.Imaging.ImageFormat]::Png); $scr.Dispose()
+    } catch { AppLog "screen capture failed: $_" }
+    $form.Close()
+  }
+})
+
+try {
+  Refresh-UI
+  [void]$form.ShowDialog()
+} catch {
+  AppLog "window error: $_"
+  Msg ("Ошибка в окне Claude Backup:`r`n`r`n$_") 'OK' 'Error' | Out-Null
+} finally {
+  AppLog 'window closed'
+  try { $mutex.ReleaseMutex() } catch {}
+}

@@ -153,7 +153,7 @@ if [ $FORCE -eq 0 ]; then
   if [ $((NOW_TS - $(num "$STATE/chats-requested"))) -lt 604800 ]; then
     if [ -n "$APP_BUNDLE" ]; then
       # Run through the app so macOS asks for Downloads access once, in the app's name.
-      open -g -j -a "$APP_BUNDLE" --args --pick-export 2>/dev/null
+      open -n -g -j -a "$APP_BUNDLE" --args --pick-export 2>/dev/null
     else
       pick_export
     fi

@@ -14,10 +14,9 @@ $ErrorActionPreference = 'Continue'
 $KeepDays = 3        # keep backups of the 3 most recent days
 $State = Join-Path $env:LOCALAPPDATA 'ClaudeBackup'
 $DefaultDest = Join-Path $env:USERPROFILE 'ClaudeBackups'
-$DestFile = Join-Path $State 'dest'
-$Dest = if ($env:CLAUDE_BACKUP_DIR) { $env:CLAUDE_BACKUP_DIR }
-        elseif ((Test-Path $DestFile) -and (Get-Content $DestFile -Raw -Encoding UTF8).Trim()) { (Get-Content $DestFile -Raw -Encoding UTF8).Trim() }
-        else { $DefaultDest }
+# State files are small text files; ReadAllText understands both UTF-8 with and without BOM.
+function ReadState($n) { $p = Join-Path $State $n; if (Test-Path -LiteralPath $p) { try { return [IO.File]::ReadAllText($p).Trim() } catch {} } return '' }
+$Dest = if ($env:CLAUDE_BACKUP_DIR) { $env:CLAUDE_BACKUP_DIR } elseif (ReadState 'dest') { ReadState 'dest' } else { $DefaultDest }
 $ClaudeDir = if ($env:CLAUDE_CONFIG_DIR) { $env:CLAUDE_CONFIG_DIR } else { Join-Path $env:USERPROFILE '.claude' }
 $ClaudeJson = Join-Path $env:USERPROFILE '.claude.json'
 $ExportDir = Join-Path $Dest 'claude-ai-export'
@@ -68,8 +67,8 @@ Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter '*Clau
 
 # Time window "HH:MM-HH:MM" chosen in the control panel. Default 18:00-22:00.
 $Window = '18:00-22:00'
-$wf = Join-Path $State 'window'
-if (Test-Path $wf) { $w = (Get-Content $wf -Raw).Trim(); if ($w -match '^\d{2}:\d{2}-\d{2}:\d{2}$') { $Window = $w } }
+$w = ReadState 'window'
+if ($w -match '^([01]\d|2[0-3]):[0-5]\d-([01]\d|2[0-3]):[0-5]\d$') { $Window = $w }
 $FromMin = [int]$Window.Substring(0, 2) * 60 + [int]$Window.Substring(3, 2)
 $ToMin = [int]$Window.Substring(6, 2) * 60 + [int]$Window.Substring(9, 2)
 if ($ToMin -le $FromMin) { $ToMin = $FromMin + 1 }
@@ -79,11 +78,9 @@ $NowMin = $now.Hour * 60 + $now.Minute
 $Today = $now.ToString('yyyy-MM-dd')
 # "Slot" = the day this backup belongs to. A new slot starts at the window start time.
 $Slot = if ($NowMin -ge $FromMin) { $Today } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
-$SlotFile = Join-Path $State 'last-slot'
 
 # Name in the file: the name chosen at install, else the Claude account name, else the Windows user name.
-$NameFile = Join-Path $State 'name'
-$Person = if (Test-Path $NameFile) { (Get-Content $NameFile -Raw -Encoding UTF8).Trim() } else { '' }
+$Person = ReadState 'name'
 if (-not $Person -and (Test-Path $ClaudeJson)) {
   try {
     $acc = ([IO.File]::ReadAllText($ClaudeJson) | ConvertFrom-Json).oauthAccount
@@ -91,13 +88,14 @@ if (-not $Person -and (Test-Path $ClaudeJson)) {
   } catch {}
 }
 if (-not $Person) { $Person = $env:USERNAME }
-$UserTag = (($Person -replace '[\\/:*?"<>|\x00-\x1f]', '_') -replace '\s+', '_')
+$UserTag = (($Person -replace '[\\/:*?"<>|\x00-\x1f]', '_') -replace '\s+', '_').Trim('.', '_')
+if (-not $UserTag) { $UserTag = 'user' }
 
 # --- claude.ai chats (they live in the cloud, only a manual export can be archived) ---
 $ChatsPeriod = 172800   # remind every 2 days
 $NowTs = [DateTimeOffset]::Now.ToUnixTimeSeconds()
-function Num($file) { $p = Join-Path $State $file; if (Test-Path $p) { $v = (Get-Content $p -Raw).Trim(); if ($v -match '^\d+$') { return [long]$v } }; return [long]0 }
-function Put($file, $value) { Set-Content -Path (Join-Path $State $file) -Value $value -Encoding ASCII }
+function Num($file) { $v = ReadState $file; if ($v -match '^\d+$') { return [long]$v } return [long]0 }
+function Put($file, $value) { [IO.File]::WriteAllText((Join-Path $State $file), [string]$value) }
 
 function Chats-Due {
   $picked = Num 'chats-picked'; $reminded = Num 'chats-reminded'
@@ -140,14 +138,14 @@ if (-not $Now) {
   }
   # After the user asked claude.ai for an export, look for the downloaded file (for 7 days).
   if (($NowTs - (Num 'chats-requested')) -lt 604800) { Pick-Export }
-  if ((Test-Path $SlotFile) -and ((Get-Content $SlotFile -Raw).Trim() -eq $Slot)) { exit 0 }
+  if ((ReadState 'last-slot') -eq $Slot) { exit 0 }
   if ($Slot -eq $Today) {
     # Pick a random time inside today's window once, then wait for it.
     $tf = Join-Path $State 'target'
-    $t = if (Test-Path $tf) { (Get-Content $tf -Raw).Trim() -split ' ' } else { @() }
+    $t = @((ReadState 'target') -split ' ' | Where-Object { $_ })
     if ($t.Count -ne 3 -or $t[0] -ne $Slot -or $t[1] -ne $Window) {
       $t = @($Slot, $Window, [string](Get-Random -Minimum $FromMin -Maximum $ToMin))
-      Set-Content -Path $tf -Value ($t -join ' ') -Encoding ASCII
+      Put 'target' ($t -join ' ')
     }
     if ($NowMin -lt [int]$t[2]) { exit 0 }
   }
@@ -156,7 +154,8 @@ if (-not $Now) {
 
 # Only one backup at a time.
 $LockPath = Join-Path $State 'running.lock'
-try { $lock = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None') } catch { exit 0 }
+# Exit code 2 = another backup is being made right now (the window tells the user to wait).
+try { $lock = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None') } catch { Log 'another backup is running'; exit 2 }
 
 $Tmp = Join-Path $env:TEMP ("claude-backup-" + [guid]::NewGuid().ToString('N'))
 try {
@@ -274,7 +273,7 @@ try {
   if (Test-Path $Part) { Remove-Item $Part -Force }
   [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Part, [IO.Compression.CompressionLevel]::Optimal, $true)
   Move-Item -Force $Part $Out
-  Set-Content -Path $SlotFile -Value $Slot -Encoding ASCII
+  Put 'last-slot' $Slot
   $sizeMb = (Get-Item $Out).Length / 1MB
   Log ("done $Out ({0:N1} MB, $files files)" -f $sizeMb)
 

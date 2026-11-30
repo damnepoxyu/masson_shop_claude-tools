@@ -4,3 +4,4 @@ backup/windows/* -text
 *.sh text eol=lf
 *.command text eol=lf
 *.js text eol=lf
+backup/tests/*.ps1 -text
