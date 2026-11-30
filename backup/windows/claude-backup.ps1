@@ -2,14 +2,14 @@
 # Packs Claude Code (%USERPROFILE%\.claude) and Claude desktop / Cowork local data into one
 # dated zip in %USERPROFILE%\ClaudeBackups. Passwords, login tokens and cookies are left out.
 #
-#   claude-backup.ps1        scheduled run: only if this evening's (or a missed previous
-#                            evening's) backup is not done yet
+#   claude-backup.ps1        scheduled run (every 10 minutes): one backup a day, at a random time inside
+#                            the chosen window (default 18:00-22:00). If the computer was off the whole
+#                            window, the backup is made as soon as it is back on.
 #   claude-backup.ps1 -Now   make a backup right now
 param([switch]$Now)
 $ErrorActionPreference = 'Continue'
 
 $KeepDays = 3        # keep backups of the 3 most recent days
-$EveningHour = 18    # a new day's backup is due from 18:00 (tries at 18, 20, 22, else next morning)
 $State = Join-Path $env:LOCALAPPDATA 'ClaudeBackup'
 $DefaultDest = Join-Path $env:USERPROFILE 'ClaudeBackups'
 $DestFile = Join-Path $State 'dest'
@@ -34,6 +34,27 @@ try {
 }
 New-Item -ItemType Directory -Force -Path $Dest, $ExportDir | Out-Null
 
+function Notify($text, [switch]$Failed) {
+  try {
+    [void][Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType = WindowsRuntime]
+    [void][Windows.Data.Xml.Dom.XmlDocument, Windows.Data.Xml.Dom.XmlDocument, ContentType = WindowsRuntime]
+    $xml = New-Object Windows.Data.Xml.Dom.XmlDocument
+    $xml.LoadXml("<toast><visual><binding template='ToastGeneric'><text>Бэкап Claude</text><text>$([Security.SecurityElement]::Escape($text))</text></binding></visual></toast>")
+    $appId = '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\WindowsPowerShell\v1.0\powershell.exe'
+    [Windows.UI.Notifications.ToastNotificationManager]::CreateToastNotifier($appId).Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+  } catch {
+    try {
+      Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+      $n = New-Object System.Windows.Forms.NotifyIcon
+      $n.Icon = if ($Failed) { [System.Drawing.SystemIcons]::Error } else { [System.Drawing.SystemIcons]::Information }
+      $n.Visible = $true
+      $n.ShowBalloonTip(10000, 'Бэкап Claude', $text, $(if ($Failed) { 'Error' } else { 'Info' }))
+      Start-Sleep -Seconds 10
+      $n.Dispose()
+    } catch {}
+  }
+}
+
 # Claude desktop data: normal install, or Microsoft Store (MSIX) install.
 $DesktopDirs = @()
 $d = Join-Path $env:APPDATA 'Claude'
@@ -43,12 +64,34 @@ Get-ChildItem (Join-Path $env:LOCALAPPDATA 'Packages') -Directory -Filter '*Clau
   if (Test-Path $p) { $DesktopDirs += $p }
 }
 
+# Time window "HH:MM-HH:MM" chosen in the control panel. Default 18:00-22:00.
+$Window = '18:00-22:00'
+$wf = Join-Path $State 'window'
+if (Test-Path $wf) { $w = (Get-Content $wf -Raw).Trim(); if ($w -match '^\d{2}:\d{2}-\d{2}:\d{2}$') { $Window = $w } }
+$FromMin = [int]$Window.Substring(0, 2) * 60 + [int]$Window.Substring(3, 2)
+$ToMin = [int]$Window.Substring(6, 2) * 60 + [int]$Window.Substring(9, 2)
+if ($ToMin -le $FromMin) { $ToMin = $FromMin + 1 }
+
 $now = Get-Date
-$Slot = if ($now.Hour -ge $EveningHour) { $now.ToString('yyyy-MM-dd') } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
+$NowMin = $now.Hour * 60 + $now.Minute
+$Today = $now.ToString('yyyy-MM-dd')
+# "Slot" = the day this backup belongs to. A new slot starts at the window start time.
+$Slot = if ($NowMin -ge $FromMin) { $Today } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
 $SlotFile = Join-Path $State 'last-slot'
 if (-not $Now) {
   if (Test-Path (Join-Path $State 'paused')) { exit 0 }
   if ((Test-Path $SlotFile) -and ((Get-Content $SlotFile -Raw).Trim() -eq $Slot)) { exit 0 }
+  if ($Slot -eq $Today) {
+    # Pick a random time inside today's window once, then wait for it.
+    $tf = Join-Path $State 'target'
+    $t = if (Test-Path $tf) { (Get-Content $tf -Raw).Trim() -split ' ' } else { @() }
+    if ($t.Count -ne 3 -or $t[0] -ne $Slot -or $t[1] -ne $Window) {
+      $t = @($Slot, $Window, [string](Get-Random -Minimum $FromMin -Maximum $ToMin))
+      Set-Content -Path $tf -Value ($t -join ' ') -Encoding ASCII
+    }
+    if ($NowMin -lt [int]$t[2]) { exit 0 }
+  }
+  # Slot is yesterday: the computer was off during the window, make the missed backup now.
 }
 
 # Only one backup at a time.
@@ -183,7 +226,8 @@ try {
   [IO.Compression.ZipFile]::CreateFromDirectory($Stage, $Part, [IO.Compression.CompressionLevel]::Optimal, $true)
   Move-Item -Force $Part $Out
   Set-Content -Path $SlotFile -Value $Slot -Encoding ASCII
-  Log ("done $Out ({0:N1} MB, $files files)" -f ((Get-Item $Out).Length / 1MB))
+  $sizeMb = (Get-Item $Out).Length / 1MB
+  Log ("done $Out ({0:N1} MB, $files files)" -f $sizeMb)
 
   # Keep backups of the $KeepDays most recent days, delete older ones.
   $all = Get-ChildItem $Dest -Filter 'claude-backup-*.zip' | Where-Object { $_.Name -match '(\d{4}-\d{2}-\d{2})_\d{2}-\d{2}\.zip$' } |
@@ -195,8 +239,10 @@ try {
   $lines = Get-Content $Log -Tail 500 -ErrorAction SilentlyContinue
   if ($lines) { Set-Content -Path $Log -Value $lines -Encoding UTF8 }
   Write-Output $Out
+  Notify ("Бэкап сохранён: $Name.zip ({0:N0} МБ)" -f [math]::Max(1, $sizeMb))
 } catch {
   Log "FAILED: $_"
+  Notify 'Бэкап не получился. Откройте «Claude Backup», там будет подсказка.' -Failed
   exit 1
 } finally {
   if (Test-Path $Tmp) { Remove-Item $Tmp -Recurse -Force -ErrorAction SilentlyContinue }

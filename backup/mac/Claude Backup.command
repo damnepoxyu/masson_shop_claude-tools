@@ -1,7 +1,8 @@
 #!/bin/bash
 # Панель управления бэкапом Claude для macOS. Запуск: двойной клик.
-# При первом запуске устанавливает ежедневный бэкап: один раз в сутки, вечером
-# (попытки в 18:00, 20:00 и 22:00; если Mac был выключен, бэкап сделается утром при включении).
+# При первом запуске устанавливает ежедневный бэкап: один раз в сутки, в случайное время внутри
+# выбранного промежутка (по умолчанию 18:00-22:00). Если Mac всё это время был выключен,
+# бэкап сделается сразу при следующем включении (например, утром).
 set -u
 HERE="$(cd "$(dirname "$0")" && pwd)"
 STATE="$HOME/Library/Application Support/ClaudeBackup"
@@ -34,13 +35,7 @@ install() {
   <key>Label</key><string>$LABEL</string>
   <key>ProgramArguments</key>
   <array><string>/bin/bash</string><string>$BIN/claude-backup.sh</string></array>
-  <key>StartCalendarInterval</key>
-  <array>
-    <dict><key>Hour</key><integer>18</integer><key>Minute</key><integer>0</integer></dict>
-    <dict><key>Hour</key><integer>20</integer><key>Minute</key><integer>0</integer></dict>
-    <dict><key>Hour</key><integer>22</integer><key>Minute</key><integer>0</integer></dict>
-  </array>
-  <key>StartInterval</key><integer>3600</integer>
+  <key>StartInterval</key><integer>600</integer>
   <key>RunAtLoad</key><true/>
   <key>LowPriorityIO</key><true/>
   <key>Nice</key><integer>10</integer>
@@ -66,18 +61,24 @@ last_backup() {
   echo "$(stat -f '%Sm' -t '%d.%m.%Y в %H:%M' "$f" 2>/dev/null)  ($(du -h "$f" | cut -f1 | tr -d ' '))"
 }
 
+window() {
+  local w; w="$(cat "$STATE/window" 2>/dev/null)"
+  case "$w" in [0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]) echo "$w";; *) echo "18:00-22:00";; esac
+}
+
 status_text() {
   if ! is_installed; then echo "Автобэкап: не установлен"; return; fi
   local on="включён" next
   if [ -f "$STATE/paused" ]; then on="ВЫКЛЮЧЕН (на паузе)"; next="не будет, пока не включите"
   else
-    local slot today; today="$(date +%Y-%m-%d)"
-    if [ "$(date +%H)" -ge 18 ]; then slot="$today"; else slot="$(date -v-1d +%Y-%m-%d)"; fi
-    if [ "$(cat "$STATE/last-slot" 2>/dev/null)" != "$slot" ]; then next="в течение часа"
-    elif [ "$slot" = "$today" ]; then next="завтра вечером (с 18:00)"
-    else next="сегодня вечером (с 18:00)"; fi
+    local w from to slot today; w="$(window)"; from="${w%-*}"; to="${w#*-}"; today="$(date +%Y-%m-%d)"
+    if [[ "$(date +%H:%M)" > "$from" || "$(date +%H:%M)" == "$from" ]]; then slot="$today"; else slot="$(date -v-1d +%Y-%m-%d)"; fi
+    if [ "$(cat "$STATE/last-slot" 2>/dev/null)" = "$slot" ]; then
+      if [ "$slot" = "$today" ]; then next="завтра между $from и $to"; else next="сегодня между $from и $to"; fi
+    elif [ "$slot" = "$today" ]; then next="сегодня до $to"
+    else next="в ближайшие 10 минут (вчерашний пропущен)"; fi
   fi
-  echo "Автобэкап: $on\nИмя в файлах: $(cat "$STATE/name" 2>/dev/null)\nПапка: $(dest)\nПоследний бэкап: $(last_backup)\nСледующий: $next\n\nХранятся бэкапы за 3 последних дня."
+  echo "Автобэкап: $on\nВремя бэкапа: $(window | sed 's/-/ – /')\nИмя в файлах: $(cat "$STATE/name" 2>/dev/null)\nПапка: $(dest)\nПоследний бэкап: $(last_backup)\nСледующий: $next\n\nХранятся бэкапы за 3 последних дня."
 }
 
 ask_name() { # prefill with the Claude account name
@@ -94,6 +95,28 @@ AS
 )"
   [ -n "$n" ] || n="$cur"
   mkdir -p "$STATE"; printf '%s' "$n" > "$STATE/name"
+}
+
+ask_window() {
+  local w; w="$(osascript - "$(window)" <<'AS' 2>/dev/null
+on run argv
+  text returned of (display dialog "В какой промежуток времени делать бэкап? Например: 18:00-22:00" & return & return & "Бэкап сделается один раз в случайное время внутри промежутка. Если компьютер был выключен всё это время, бэкап сделается сразу при включении." default answer (item 1 of argv) with title "Бэкап Claude" buttons {"Отмена", "Сохранить"} default button 2 cancel button 1)
+end run
+AS
+)"
+  [ -n "$w" ] || return
+  w="$(printf '%s' "$w" | sed 's/ //g; s/–/-/g; s/—/-/g; s/\./:/g')"
+  case "$w" in
+    [0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]|[0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]) ;;
+    *) say_dialog "Не понял время. Напишите так: 18:00-22:00" "OK" >/dev/null; return;;
+  esac
+  local from="${w%-*}" to="${w#*-}"
+  [ ${#from} -eq 4 ] && from="0$from"
+  if [ "${from%%:*}" -gt 23 ] || [ "${to%%:*}" -gt 23 ] || ! [[ "$to" > "$from" ]]; then
+    say_dialog "Время «до» должно быть позже времени «с», в пределах одних суток. Например: 18:00-22:00" "OK" >/dev/null; return
+  fi
+  printf '%s' "$from-$to" > "$STATE/window"
+  say_dialog "Сохранено. Бэкап будет делаться один раз в день между $from и $to." "OK" >/dev/null
 }
 
 choose_dest() {
@@ -124,7 +147,7 @@ backup_now() {
 
 # First start: offer to install.
 if ! is_installed; then
-  b="$(say_dialog "Бэкап Claude ещё не установлен.\n\nРаз в сутки, вечером, будет сохраняться полный бэкап Claude в папку ClaudeBackups (в вашей домашней папке, папку потом можно поменять). Если вечером Mac был выключен, бэкап сделается утром при включении. Хранятся бэкапы за 3 последних дня.\n\nПароли и токены входа в бэкап не попадают." "Установить" "Отмена")"
+  b="$(say_dialog "Бэкап Claude ещё не установлен.\n\nРаз в сутки, вечером (с 18:00 до 22:00, время потом можно поменять), будет сохраняться полный бэкап Claude в папку ClaudeBackups в вашей домашней папке. Если вечером Mac был выключен, бэкап сделается утром при включении. После каждого бэкапа придёт уведомление. Хранятся бэкапы за 3 последних дня.\n\nПароли и токены входа в бэкап не попадают." "Установить" "Отмена")"
   if [ "$b" != "Установить" ]; then exit 0; fi
   ask_name
   install
@@ -139,7 +162,7 @@ while true; do
 on run argv
   set theStatus to item 1 of argv
   set toggleItem to item 2 of argv
-  set theItems to {"Сделать бэкап сейчас", "Открыть папку с бэкапами", "Выбрать папку для бэкапов", "Изменить имя в названии файла", toggleItem, "Удалить автобэкап полностью"}
+  set theItems to {"Сделать бэкап сейчас", "Открыть папку с бэкапами", "Время бэкапа", "Выбрать папку для бэкапов", "Изменить имя в названии файла", toggleItem, "Удалить автобэкап полностью"}
   set r to choose from list theItems with title "Бэкап Claude" with prompt theStatus OK button name "Выбрать" cancel button name "Закрыть"
   if r is false then return "Закрыть"
   return item 1 of r
@@ -149,6 +172,7 @@ AS
   case "$choice" in
     "Сделать бэкап сейчас") backup_now ;;
     "Открыть папку с бэкапами") mkdir -p "$(dest)"; open "$(dest)" ;;
+    "Время бэкапа") ask_window ;;
     "Выбрать папку для бэкапов") choose_dest ;;
     "Изменить имя в названии файла") ask_name ;;
     "Выключить автобэкап (пауза)")

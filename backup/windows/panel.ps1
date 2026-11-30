@@ -32,19 +32,16 @@ function Install-Backup {
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
     -Argument ('-NoProfile -NonInteractive -ExecutionPolicy Bypass -WindowStyle Hidden -File "{0}"' -f $Script)
   $user = "$env:USERDOMAIN\$env:USERNAME"
-  # Tries at 18:00, 20:00 and 22:00; the script makes only one backup a day.
-  # If the computer was off or asleep, a missed try runs as soon as it is back, or at the next sign-in.
-  $triggers = @(
-    (New-ScheduledTaskTrigger -Daily -At '18:00'),
-    (New-ScheduledTaskTrigger -Daily -At '20:00'),
-    (New-ScheduledTaskTrigger -Daily -At '22:00'),
-    (New-ScheduledTaskTrigger -AtLogOn -User $user)
-  )
+  # Checks every 10 minutes and at sign-in; the script itself decides when to make the one backup a day.
+  $every10 = New-ScheduledTaskTrigger -Daily -At '00:00'
+  $every10.Repetition = (New-ScheduledTaskTrigger -Once -At '00:00' -RepetitionInterval (New-TimeSpan -Minutes 10) `
+    -RepetitionDuration (New-TimeSpan -Hours 23 -Minutes 59)).Repetition
+  $triggers = @($every10, (New-ScheduledTaskTrigger -AtLogOn -User $user))
   $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Hours 2) -MultipleInstances IgnoreNew
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   Register-ScheduledTask -TaskName $TaskName -Action $action -Trigger $triggers -Settings $settings `
-    -Principal $principal -Description 'Ежедневный бэкап Claude (раз в сутки, вечером)' -Force | Out-Null
+    -Principal $principal -Description 'Бэкап Claude: раз в сутки в выбранный промежуток времени' -Force | Out-Null
   Remove-Item $Paused -Force -ErrorAction SilentlyContinue
   Start-ScheduledTask -TaskName $TaskName
 }
@@ -60,22 +57,30 @@ function Last-Backup {
   return ('{0:dd.MM.yyyy} в {0:HH:mm}  ({1:N0} МБ)' -f $f.LastWriteTime, [math]::Max(1, $f.Length / 1MB))
 }
 
+$WindowFile = Join-Path $State 'window'
+function Window {
+  if (Test-Path $WindowFile) { $w = (Get-Content $WindowFile -Raw).Trim(); if ($w -match '^\d{2}:\d{2}-\d{2}:\d{2}$') { return $w } }
+  return '18:00-22:00'
+}
+
 function Status-Text {
   if (-not (Is-Installed)) { return 'Автобэкап: не установлен' }
   if (Test-Path $Paused) { $on = 'ВЫКЛЮЧЕН (на паузе)'; $next = 'не будет, пока не включите' }
   else {
     $on = 'включён'
     $now = Get-Date
-    $slot = if ($now.Hour -ge 18) { $now.ToString('yyyy-MM-dd') } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
+    $from, $to = (Window) -split '-'
+    $today = $now.ToString('yyyy-MM-dd')
+    $slot = if ($now.ToString('HH:mm') -ge $from) { $today } else { $now.AddDays(-1).ToString('yyyy-MM-dd') }
     $done = ''
     $sf = Join-Path $State 'last-slot'
     if (Test-Path $sf) { $done = (Get-Content $sf -Raw).Trim() }
-    $next = if ($done -ne $slot) { 'скоро (при следующей попытке или входе в Windows)' }
-            elseif ($slot -eq $now.ToString('yyyy-MM-dd')) { 'завтра вечером (с 18:00)' }
-            else { 'сегодня вечером (с 18:00)' }
+    $next = if ($done -eq $slot) { if ($slot -eq $today) { "завтра между $from и $to" } else { "сегодня между $from и $to" } }
+            elseif ($slot -eq $today) { "сегодня до $to" }
+            else { 'в ближайшие 10 минут (вчерашний пропущен)' }
   }
   $name = if (Test-Path $NameFile) { (Get-Content $NameFile -Raw -Encoding UTF8).Trim() } else { '' }
-  return "Автобэкап: $on`r`nИмя в файлах: $name`r`nПапка: $(Dest)`r`nПоследний бэкап: $(Last-Backup)`r`nСледующий: $next`r`nХранятся бэкапы за 3 последних дня."
+  return "Автобэкап: $on`r`nВремя бэкапа: $((Window) -replace '-', ' – ')`r`nИмя в файлах: $name`r`nПапка: $(Dest)`r`nПоследний бэкап: $(Last-Backup)`r`nСледующий: $next`r`nХранятся бэкапы за 3 последних дня."
 }
 
 function Detect-Name {
@@ -109,6 +114,39 @@ function Ask-Name {
   Set-Content -Path $NameFile -Value $n -Encoding UTF8
 }
 
+function Ask-Window {
+  $f = New-Object System.Windows.Forms.Form
+  $f.Text = $Title; $f.StartPosition = 'CenterScreen'; $f.FormBorderStyle = 'FixedDialog'
+  $f.MaximizeBox = $false; $f.MinimizeBox = $false
+  $f.ClientSize = New-Object System.Drawing.Size(400, 190); $f.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+  $l = New-Object System.Windows.Forms.Label
+  $l.Text = 'В какой промежуток делать бэкап? Он сделается один раз в случайное время внутри. Если компьютер был выключен всё это время, бэкап сделается сразу при включении.'
+  $l.Location = New-Object System.Drawing.Point(12, 10); $l.Size = New-Object System.Drawing.Size(376, 64); $f.Controls.Add($l)
+  $from, $to = (Window) -split '-'
+  function Picker($x, $value) {
+    $p = New-Object System.Windows.Forms.DateTimePicker
+    $p.Format = 'Custom'; $p.CustomFormat = 'HH:mm'; $p.ShowUpDown = $true
+    $p.Value = [datetime]::Today.Add([TimeSpan]::Parse($value))
+    $p.Location = New-Object System.Drawing.Point($x, 92); $p.Size = New-Object System.Drawing.Size(100, 28)
+    $f.Controls.Add($p); return $p
+  }
+  $l1 = New-Object System.Windows.Forms.Label; $l1.Text = 'с'; $l1.Location = New-Object System.Drawing.Point(12, 95); $l1.Size = New-Object System.Drawing.Size(20, 24); $f.Controls.Add($l1)
+  $pFrom = Picker 36 $from
+  $l2 = New-Object System.Windows.Forms.Label; $l2.Text = 'до'; $l2.Location = New-Object System.Drawing.Point(150, 95); $l2.Size = New-Object System.Drawing.Size(28, 24); $f.Controls.Add($l2)
+  $pTo = Picker 182 $to
+  $ok = New-Object System.Windows.Forms.Button; $ok.Text = 'Сохранить'; $ok.DialogResult = 'OK'
+  $ok.Location = New-Object System.Drawing.Point(150, 144); $ok.Size = New-Object System.Drawing.Size(120, 32); $f.Controls.Add($ok)
+  $cancel = New-Object System.Windows.Forms.Button; $cancel.Text = 'Отмена'; $cancel.DialogResult = 'Cancel'
+  $cancel.Location = New-Object System.Drawing.Point(278, 144); $cancel.Size = New-Object System.Drawing.Size(110, 32); $f.Controls.Add($cancel)
+  $f.AcceptButton = $ok; $f.CancelButton = $cancel
+  if ($f.ShowDialog() -ne 'OK') { return }
+  $a = $pFrom.Value.ToString('HH:mm'); $b = $pTo.Value.ToString('HH:mm')
+  if ($b -le $a) { Msg 'Время «до» должно быть позже времени «с», в пределах одних суток. Например: с 18:00 до 22:00.' 'OK' 'Warning' | Out-Null; return }
+  New-Item -ItemType Directory -Force -Path $State | Out-Null
+  Set-Content -Path $WindowFile -Value "$a-$b" -Encoding ASCII
+  Msg "Сохранено. Бэкап будет делаться один раз в день между $a и $b." | Out-Null
+}
+
 function Choose-Dest {
   $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
   $dlg.Description = 'Выберите папку, куда сохранять бэкапы Claude'
@@ -120,7 +158,7 @@ function Choose-Dest {
 
 try {
   if (-not (Is-Installed)) {
-    $r = Msg ("Бэкап Claude ещё не установлен.`r`n`r`nРаз в сутки, вечером, будет сохраняться полный бэкап Claude в папку ClaudeBackups (в вашей папке пользователя, папку потом можно поменять). Если вечером компьютер был выключен, бэкап сделается утром при включении. Хранятся бэкапы за 3 последних дня.`r`n`r`nПароли и токены входа в бэкап не попадают.`r`n`r`nУстановить?") 'YesNo' 'Question'
+    $r = Msg ("Бэкап Claude ещё не установлен.`r`n`r`nРаз в сутки, вечером (с 18:00 до 22:00, время потом можно поменять), будет сохраняться полный бэкап Claude в папку ClaudeBackups в вашей папке пользователя. Если вечером компьютер был выключен, бэкап сделается утром при включении. После каждого бэкапа появится уведомление. Хранятся бэкапы за 3 последних дня.`r`n`r`nПароли и токены входа в бэкап не попадают.`r`n`r`nУстановить?") 'YesNo' 'Question'
     if ($r -ne 'Yes') { exit 0 }
     Ask-Name
     Install-Backup
@@ -138,12 +176,12 @@ $form.Text = $Title
 $form.StartPosition = 'CenterScreen'
 $form.FormBorderStyle = 'FixedDialog'
 $form.MaximizeBox = $false
-$form.ClientSize = New-Object System.Drawing.Size(440, 470)
+$form.ClientSize = New-Object System.Drawing.Size(440, 530)
 $form.Font = New-Object System.Drawing.Font('Segoe UI', 10)
 
 $status = New-Object System.Windows.Forms.Label
 $status.Location = New-Object System.Drawing.Point(16, 12)
-$status.Size = New-Object System.Drawing.Size(410, 150)
+$status.Size = New-Object System.Drawing.Size(410, 170)
 $form.Controls.Add($status)
 
 function Add-Button($text, $y) {
@@ -154,13 +192,14 @@ function Add-Button($text, $y) {
   $form.Controls.Add($b)
   return $b
 }
-$bNow = Add-Button 'Сделать бэкап сейчас' 172
-$bOpen = Add-Button 'Открыть папку с бэкапами' 212
-$bDest = Add-Button 'Выбрать папку для бэкапов' 252
-$bName = Add-Button 'Изменить имя в названии файла' 292
-$bToggle = Add-Button '' 332
-$bRemove = Add-Button 'Удалить автобэкап полностью' 372
-$bClose = Add-Button 'Закрыть' 422
+$bNow = Add-Button 'Сделать бэкап сейчас' 192
+$bOpen = Add-Button 'Открыть папку с бэкапами' 232
+$bWin = Add-Button 'Время бэкапа' 272
+$bDest = Add-Button 'Выбрать папку для бэкапов' 312
+$bName = Add-Button 'Изменить имя в названии файла' 352
+$bToggle = Add-Button '' 392
+$bRemove = Add-Button 'Удалить автобэкап полностью' 432
+$bClose = Add-Button 'Закрыть' 482
 
 function Refresh {
   $status.Text = Status-Text
@@ -184,6 +223,7 @@ $bNow.Add_Click({
   Refresh
 })
 $bOpen.Add_Click({ $d = Dest; New-Item -ItemType Directory -Force -Path $d | Out-Null; Start-Process explorer.exe "`"$d`"" })
+$bWin.Add_Click({ Ask-Window; Refresh })
 $bDest.Add_Click({ Choose-Dest; Refresh })
 $bName.Add_Click({ Ask-Name; Refresh })
 $bToggle.Add_Click({

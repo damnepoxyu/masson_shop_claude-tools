@@ -4,13 +4,13 @@
 # in ~/ClaudeBackups. Passwords, login tokens and cookies are left out.
 #
 # Usage:
-#   claude-backup.sh          scheduled run: makes a backup only if this evening's
-#                             (or a missed previous evening's) backup is not done yet
+#   claude-backup.sh          scheduled run (every 10 minutes): makes one backup a day, at a random
+#                             time inside the chosen window (default 18:00-22:00). If the computer
+#                             was off the whole window, the backup is made as soon as it is back on.
 #   claude-backup.sh --now    make a backup right now
 set -u
 
 KEEP_DAYS=3                  # keep backups of the 3 most recent days
-EVENING_HOUR=18              # a new day's backup is due from 18:00 (tries at 18, 20, 22, else next morning)
 STATE="${CLAUDE_BACKUP_STATE:-$HOME/Library/Application Support/ClaudeBackup}"
 DEFAULT_DEST="$HOME/ClaudeBackups"
 DEST="${CLAUDE_BACKUP_DIR:-$(cat "$STATE/dest" 2>/dev/null)}"
@@ -32,9 +32,31 @@ fi
 rm -f "$DEST/.write-test"
 mkdir -p "$EXPORT_DIR"
 
-# "Slot" = the evening this backup belongs to: today after 20:00, otherwise yesterday.
+notify() { # text [sound]
+  command -v osascript >/dev/null 2>&1 || return 0
+  osascript - "$1" "${2:-}" >/dev/null 2>&1 <<'AS'
+on run argv
+  if item 2 of argv is "" then
+    display notification (item 1 of argv) with title "Бэкап Claude"
+  else
+    display notification (item 1 of argv) with title "Бэкап Claude" sound name (item 2 of argv)
+  end if
+end run
+AS
+}
+
+# Time window "HH:MM-HH:MM" chosen in the control panel. Default 18:00-22:00.
+WINDOW="$(cat "$STATE/window" 2>/dev/null)"
+case "$WINDOW" in [0-2][0-9]:[0-5][0-9]-[0-2][0-9]:[0-5][0-9]) ;; *) WINDOW="18:00-22:00";; esac
+to_min() { echo $(( 10#${1%%:*} * 60 + 10#${1##*:} )); }
+FROM_MIN=$(to_min "${WINDOW%-*}"); TO_MIN=$(to_min "${WINDOW#*-}")
+[ "$TO_MIN" -gt "$FROM_MIN" ] || TO_MIN=$((FROM_MIN + 1))
+NOW_MIN=$(to_min "$(date +%H:%M)")
+
+# "Slot" = the day this backup belongs to. A new slot starts at the window start time.
 day_offset() { date -v"$1"d +%Y-%m-%d 2>/dev/null || date -d "$1 day" +%Y-%m-%d; }
-if [ "$(date +%H)" -ge "$EVENING_HOUR" ]; then SLOT="$(date +%Y-%m-%d)"; else SLOT="$(day_offset -1)"; fi
+TODAY="$(date +%Y-%m-%d)"
+if [ "$NOW_MIN" -ge "$FROM_MIN" ]; then SLOT="$TODAY"; else SLOT="$(day_offset -1)"; fi
 
 FORCE=0
 [ "${1:-}" = "--now" ] && FORCE=1
@@ -42,6 +64,16 @@ FORCE=0
 if [ $FORCE -eq 0 ]; then
   if [ -f "$STATE/paused" ]; then exit 0; fi
   if [ "$(cat "$STATE/last-slot" 2>/dev/null)" = "$SLOT" ]; then exit 0; fi
+  if [ "$SLOT" = "$TODAY" ]; then
+    # Pick a random time inside today's window once, then wait for it.
+    read -r T_SLOT T_WIN T_MIN 2>/dev/null < "$STATE/target"
+    if [ "${T_SLOT:-}" != "$SLOT" ] || [ "${T_WIN:-}" != "$WINDOW" ]; then
+      T_MIN=$(( FROM_MIN + RANDOM % (TO_MIN - FROM_MIN) ))
+      echo "$SLOT $WINDOW $T_MIN" > "$STATE/target"
+    fi
+    [ "$NOW_MIN" -ge "$T_MIN" ] || exit 0
+  fi
+  # SLOT is yesterday: the computer was off during the window, make the missed backup now.
 fi
 
 # Only one backup at a time.
@@ -164,10 +196,16 @@ FILES=$(find "$STAGE" -type f | wc -l | tr -d ' ')
 
 OUT="$DEST/$NAME.zip"
 (cd "$TMP" && zip -rqy "$OUT.part" "$NAME") 2>>"$LOG"
-if [ ! -s "$OUT.part" ]; then log "FAILED: zip not created"; rm -f "$OUT.part"; exit 1; fi
+if [ ! -s "$OUT.part" ]; then
+  log "FAILED: zip not created"; rm -f "$OUT.part"
+  notify "Бэкап не получился. Откройте панель «Claude Backup», там будет подсказка." "Basso"
+  exit 1
+fi
 mv -f "$OUT.part" "$OUT"
 echo "$SLOT" > "$STATE/last-slot"
-log "done $OUT ($(du -h "$OUT" | cut -f1), $FILES files)"
+SIZE="$(du -h "$OUT" | cut -f1 | tr -d ' ')"
+log "done $OUT ($SIZE, $FILES files)"
+notify "Бэкап сохранён: $NAME.zip ($SIZE)" "Glass"
 
 # Keep backups of the $KEEP_DAYS most recent days, delete older ones.
 date_of() { basename "$1" | sed -E 's/.*([0-9]{4}-[0-9]{2}-[0-9]{2})_[0-9]{2}-[0-9]{2}\.zip$/\1/'; }
