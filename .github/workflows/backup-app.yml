@@ -8,9 +8,11 @@ on:
 
 jobs:
   probe:
-    runs-on: macos-14
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, macos-15, macos-13, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
-      - run: sw_vers; swiftc --version; xcode-select -p
-      - run: mkdir out && echo hello > out/x.txt
-      - uses: actions/upload-artifact@v4
-        with: { name: probe, path: out }
+      - run: echo ok
+        shell: bash
