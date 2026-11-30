@@ -160,7 +160,7 @@ try { $lock = [IO.File]::Open($LockPath, 'OpenOrCreate', 'ReadWrite', 'None') } 
 $Tmp = Join-Path $env:TEMP ("claude-backup-" + [guid]::NewGuid().ToString('N'))
 try {
   $Name = "claude-backup-$UserTag-" + $Started.ToString('yyyy-MM-dd_HH-mm')
-  $Stage = Join-Path $Tmp $Name
+  $Stage = Join-Path $Tmp ('claude-backup-' + $Started.ToString('yyyy-MM-dd_HH-mm'))  # folder inside the zip: Latin letters only
   New-Item -ItemType Directory -Force -Path $Stage | Out-Null
   Log "start $Name"
 

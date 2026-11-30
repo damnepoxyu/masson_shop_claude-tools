@@ -521,7 +521,7 @@ struct MainView: View {
             .controlSize(.large)
         }
         .padding(18)
-        .frame(width: 480)
+        .frame(width: 540)
     }
 }
 
@@ -574,7 +574,7 @@ enum Entry {
     /// Draws the window content into a PNG (used by automated tests).
     static func snapshot(to path: String) {
         let view = NSHostingView(rootView: MainView(m: Model()))
-        view.frame = NSRect(x: 0, y: 0, width: 480, height: view.fittingSize.height)
+        view.frame = NSRect(x: 0, y: 0, width: 540, height: view.fittingSize.height)
         let window = NSWindow(contentRect: view.frame, styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = view
         view.layoutSubtreeIfNeeded()

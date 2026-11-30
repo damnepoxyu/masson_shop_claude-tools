@@ -79,7 +79,7 @@ check "keeps backups of 3 days" '[ $(ls "$H/ClaudeBackups"/claude-backup-*.zip |
 HOME="$H" /bin/bash "$SCRIPT" --chats-requested
 HOME="$H" /bin/bash "$SCRIPT" --pick-export
 check "claude.ai export picked into archive" 'ls "$H/ClaudeBackups/claude-ai-export"/claude-chats-*.zip >/dev/null 2>&1'
-ST="$(HOME="$H" /bin/bash "$SCRIPT" --status)"; echo "$ST" > "$OUT/status.txt"
+ST="$(HOME="$H" /bin/bash "$SCRIPT" --status 2>"$OUT/status-errors.txt")"; echo "status exit code $?"; cat "$OUT/status-errors.txt"; echo "$ST" > "$OUT/status.txt"
 check "status reports picked chats" 'echo "$ST" | grep -aqE "^chats_picked=[1-9]"'
 cp "$S/backup.log" "$OUT/backup-script.log" 2>/dev/null
 

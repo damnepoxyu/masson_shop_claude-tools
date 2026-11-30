@@ -94,7 +94,7 @@ $before = (Zips).Count; RunBackup @() | Out-Null
 Check 'paused: no backup' { (Zips).Count -eq $before }
 Remove-Item "$S\paused"
 
-foreach ($day in '2020-01-01', '2020-01-02', '2020-01-03', '2020-01-04') { [IO.File]::WriteAllText("$B\claude-backup-X-${d}_20-00.zip", '') }
+foreach ($day in '2020-01-01', '2020-01-02', '2020-01-03', '2020-01-04') { [IO.File]::WriteAllText("$B\claude-backup-X-${day}_20-00.zip", '') }
 RunBackup @('-Now') | Out-Null
 Check 'keeps backups of 3 days' { @(Zips | ForEach-Object { $_.Name.Substring($_.Name.Length - 20, 10) } | Sort-Object -Unique).Count -eq 3 }
 
@@ -110,6 +110,8 @@ New-Item -ItemType Directory -Force -Path $dl | Out-Null
 $exp = Join-Path $dl 'data-test-export.zip'; Remove-Item $exp -ErrorAction SilentlyContinue
 $src = Join-Path $T 'exp'; Utf8 "$src\conversations.json" '[]'
 [IO.Compression.ZipFile]::CreateFromDirectory($src, $exp)
+# (with the test profile, Windows may resolve "Downloads" inside it, so put the file there too)
+New-Item -ItemType Directory -Force -Path "$H\Downloads" | Out-Null; Copy-Item $exp "$H\Downloads\"
 RunBackup @('-ChatsRequested') | Out-Null
 RunBackup @('-PickExport') | Out-Null
 Check 'claude.ai export picked into archive' { @(Get-ChildItem "$B\claude-ai-export" -Filter 'claude-chats-*.zip' -ErrorAction SilentlyContinue).Count -eq 1 }
@@ -155,6 +157,7 @@ $lnk = Join-Path ([Environment]::GetFolderPath('Programs')) 'Claude Backup.lnk'
 Start-Process $lnk
 Start-Sleep -Seconds 12
 function PanelProcs { @(Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | Where-Object { $_.CommandLine -like '*panel.ps1*' }) }
+PanelProcs | ForEach-Object { Write-Host "  running: $($_.ProcessId) $($_.CommandLine)" }
 Check 'app opens from the Start menu shortcut' { (PanelProcs).Count -eq 1 }
 try {
   $bounds = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -163,6 +166,7 @@ $scr = New-Object System.Drawing.Bitmap($bounds.Width, $bounds.Height); $g = [Sy
 $g.CopyFromScreen($bounds.Location, [System.Drawing.Point]::Empty, $bounds.Size); $scr.Save((Join-Path $Out 'screen-open.png')); $g.Dispose(); $scr.Dispose()
 Start-Process $lnk
 Start-Sleep -Seconds 12
+PanelProcs | ForEach-Object { Write-Host "  running: $($_.ProcessId) $($_.CommandLine)" }
 Check 'opening again does not open a second window' { (PanelProcs).Count -eq 1 }
 Check 'second start brought the window forward' { (Get-Content "$State\app.log" -Raw -Encoding UTF8) -match 'already open' }
 PanelProcs | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }

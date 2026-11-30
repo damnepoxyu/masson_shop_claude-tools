@@ -260,10 +260,10 @@ $vName = New-Row $c2 88 ([char]0xE77B) 'Чей бэкап' 'Изменить' {
   if ($n) { WriteState 'name' $n }
   Refresh-UI
 }
-New-Row $c2 132 ([char]0xE7E8) 'Автобэкап' $null $null | ForEach-Object { $_.Text = 'Делать бэкап сам каждый день' }
-$switch = New-Object System.Windows.Forms.Panel
-$switch.Location = New-Object System.Drawing.Point(412, 143); $switch.Size = New-Object System.Drawing.Size(42, 22); $switch.Cursor = 'Hand'
-$switch.Add_Paint({ param($s, $e)
+New-Row $c2 132 ([char]0xE7E8) 'Автобэкап' $null $null | ForEach-Object { $_.Text = 'Делать бэкап сам каждый день'; $_.Width = 230 }
+$toggle = New-Object System.Windows.Forms.Panel
+$toggle.Location = New-Object System.Drawing.Point(412, 143); $toggle.Size = New-Object System.Drawing.Size(42, 22); $toggle.Cursor = 'Hand'
+$toggle.Add_Paint({ param($s, $e)
   $g = $e.Graphics; $g.SmoothingMode = 'AntiAlias'
   $on = -not (Test-Path (StateFile 'paused'))
   $p = New-Object System.Drawing.Drawing2D.GraphicsPath
@@ -271,11 +271,12 @@ $switch.Add_Paint({ param($s, $e)
   $g.FillPath((New-Object System.Drawing.SolidBrush($(if ($on) { $LINK } else { [System.Drawing.Color]::FromArgb(160, 160, 160) }))), $p)
   $g.FillEllipse([System.Drawing.Brushes]::White, $(if ($on) { 24 } else { 4 }), 4, 12, 12)
 })
-$switch.Add_Click({
+$toggle.Add_Click({
   if (Test-Path (StateFile 'paused')) { Remove-Item (StateFile 'paused') -Force } else { WriteState 'paused' '1' }
   Refresh-UI
 })
-$c2.Controls.Add($switch)
+$c2.Controls.Add($toggle)
+$toggle.BringToFront()
 
 # Card 3: claude.ai chats
 $c3 = New-Card 382 124
@@ -368,7 +369,7 @@ function Refresh-UI {
   $vWindow.Text = "Каждый день $from–$to"
   $vFolder.Text = Split-Path (Dest) -Leaf
   $vName.Text = Detect-Name
-  $switch.Invalidate()
+  $toggle.Invalidate()
 
   $picked = NumState 'chats-picked'; $reminded = NumState 'chats-reminded'
   $nowTs = [DateTimeOffset]::Now.ToUnixTimeSeconds()

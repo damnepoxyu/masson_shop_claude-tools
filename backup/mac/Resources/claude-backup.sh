@@ -183,7 +183,9 @@ trap 'rm -rf "$TMP" "$LOCK"' EXIT
 
 STAMP="$(date +%Y-%m-%d_%H-%M)"
 NAME="claude-backup-${USER_TAG}-${STAMP}"
-STAGE="$TMP/$NAME"
+# Folder inside the zip: Latin letters only, so every unzip program shows it correctly.
+INNER="claude-backup-${STAMP}"
+STAGE="$TMP/$INNER"
 mkdir -p "$STAGE"
 log "start $NAME"
 
@@ -281,7 +283,7 @@ FILES=$(find "$STAGE" -type f | wc -l | tr -d ' ')
 } > "$STAGE/backup-info.txt"
 
 OUT="$DEST/$NAME.zip"
-(cd "$TMP" && zip -rqy "$OUT.part" "$NAME") 2>>"$LOG"
+(cd "$TMP" && zip -rqy "$OUT.part" "$INNER") 2>>"$LOG"
 if [ ! -s "$OUT.part" ]; then
   log "FAILED: zip not created"; rm -f "$OUT.part"
   notify "Бэкап не получился. Откройте панель «Claude Backup», там будет подсказка." "Basso"
