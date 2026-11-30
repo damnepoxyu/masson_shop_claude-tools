@@ -80,8 +80,11 @@ function label(text, x, top, w, h, size, opts) {
   return add(t);
 }
 
+// SF Symbol image. Never pass JS null to an NSString parameter: it becomes NSNull and crashes.
+function sfSymbol(name) { return $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(name, name); }
+
 function symbol(name, x, top, size, color) {
-  var img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(name, null);
+  var img = sfSymbol(name);
   var v = $.NSImageView.alloc.initWithFrame(R(x, top, size, size));
   if (img && !img.isNil()) {
     var cfg = $.NSImageSymbolConfiguration.configurationWithPointSizeWeight(size * 0.8, 0.23);
@@ -122,7 +125,7 @@ function button(title, tag, x, top, w, h, opts) {
   }
   if (opts.large) b.controlSize = C.SizeLarge;
   if (opts.symbol) {
-    var img = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(opts.symbol, null);
+    var img = sfSymbol(opts.symbol);
     if (img && !img.isNil()) { b.image = img; b.imagePosition = C.ImageLeft; }
   }
   return add(b);
@@ -185,7 +188,7 @@ function refresh() {
   st = readStatus();
   var paused = st.paused === '1';
   var running = st.running === '1' || backupTask !== null;
-  ui.statusIcon.image = $.NSImage.imageWithSystemSymbolNameAccessibilityDescription(paused ? 'pause.circle.fill' : 'checkmark.circle.fill', null);
+  ui.statusIcon.image = sfSymbol(paused ? 'pause.circle.fill' : 'checkmark.circle.fill');
   ui.statusIcon.contentTintColor = paused ? AMBER : GREEN;
   ui.title.stringValue = paused ? 'Автобэкап на паузе' : 'Автобэкап включён';
   ui.subtitle.stringValue = running ? 'Сейчас делается бэкап…'
@@ -308,7 +311,7 @@ ObjC.registerSubclass({
   methods: {
     'act:': { types: ['void', ['id']], implementation: function (sender) { act(sender.tag); } },
     'tick:': { types: ['void', ['id']], implementation: function (timer) { tick(); } },
-    'windowWillClose:': { types: ['void', ['id']], implementation: function (n) { $.NSApp.terminate(null); } }
+    'windowWillClose:': { types: ['void', ['id']], implementation: function (n) { $.NSApp.terminate($()); } }
   }
 });
 var handler = $.CBHandler.alloc.init;
@@ -412,6 +415,14 @@ function installFlow(appPath) {
 }
 
 function run(argv) {
+  try { return main(argv); } catch (e) {
+    early('ERROR ' + e);
+    try { alert('Claude Backup не смог открыть окно', String(e) + '\n\nПришлите файл app.log из папки ~/Library/Application Support/ClaudeBackup тому, кто помогает с настройкой.'); } catch (e2) {}
+    throw e;
+  }
+}
+
+function main(argv) {
   RES = argv[0];
   SCRIPT = RES + '/claude-backup.sh';
   STATE_DIR = $.NSHomeDirectory().js + '/Library/Application Support/ClaudeBackup';
@@ -449,7 +460,7 @@ function run(argv) {
     rep.representationUsingTypeProperties($.NSBitmapImageFileTypePNG === undefined ? 4 : $.NSBitmapImageFileTypePNG, $({})).writeToFileAtomically(snap.js, true);
     return 'snapshot written';
   }
-  win.makeKeyAndOrderFront(null);
+  win.makeKeyAndOrderFront($());
   app.activateIgnoringOtherApps(true);
   logLine('window shown');
 
