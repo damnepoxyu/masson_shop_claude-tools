@@ -1,0 +1,16 @@
+name: Claude Backup app
+
+on:
+  push:
+    branches: [claude/project-thread-yaj2cf]
+    paths: ['backup/**', '.github/workflows/backup-app.yml']
+  workflow_dispatch:
+
+jobs:
+  probe:
+    runs-on: macos-14
+    steps:
+      - run: sw_vers; swiftc --version; xcode-select -p
+      - run: mkdir out && echo hello > out/x.txt
+      - uses: actions/upload-artifact@v4
+        with: { name: probe, path: out }
