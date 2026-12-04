@@ -1,0 +1,7 @@
+# Windows backup scripts keep CRLF line endings and the UTF-8 BOM exactly as committed.
+backup/windows/* -text
+# macOS scripts must use LF.
+*.sh text eol=lf
+*.command text eol=lf
+*.js text eol=lf
+backup/tests/*.ps1 -text
